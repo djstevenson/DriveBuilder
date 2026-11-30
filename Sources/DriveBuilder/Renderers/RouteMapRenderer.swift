@@ -252,8 +252,16 @@ struct RouteMapRenderer {
                         videoTime: Double(frame) / fps))
             }
         }
-        for _ in 0..<outroFrames {
-            plan.append(FrameSpec(pointCount: pointCount, videoTime: config.animationSeconds))
+        // The clock keeps running through the outro so a label revealed in
+        // the animation's last moments still finishes popping in, rather
+        // than freezing part-way at a fraction of its size.
+        if outroFrames > 0 {
+            for frame in 1...outroFrames {
+                plan.append(
+                    FrameSpec(
+                        pointCount: pointCount,
+                        videoTime: config.animationSeconds + Double(frame) / fps))
+            }
         }
         return plan
     }
