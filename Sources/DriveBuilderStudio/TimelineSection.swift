@@ -22,6 +22,9 @@ struct TimelineSection: View {
     let editor: JourneyEditor
 
     @FocusState private var isFocused: Bool
+    /// Whether the player shows the annotation banner on screen at the
+    /// playhead, as the final video will.
+    @AppStorage("timelineShowsBannerPreview") private var showsBannerPreview = true
 
     var body: some View {
         SectionPage(title: "Timeline") {
@@ -35,6 +38,9 @@ struct TimelineSection: View {
             }
             .help("Add a route map label appearing at the playhead")
             .disabled(placement == nil)
+            Toggle("Banner Preview", systemImage: "text.bubble", isOn: $showsBannerPreview)
+                .toggleStyle(.button)
+                .help("Show the annotation banner over the video, as the final video will")
             zoomControls
         } content: {
             VStack(spacing: 0) {
@@ -89,6 +95,11 @@ struct TimelineSection: View {
         TimelinePlayerView(player: model.player)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(minHeight: 200)
+            .overlay {
+                if let banner = bannerAtPlayhead {
+                    bannerOverlay(banner)
+                }
+            }
             // Kept to the player's own frame: by default a background
             // extends into the safe areas, which includes under the
             // floating sidebar, darkening its glass.
@@ -112,6 +123,47 @@ struct TimelineSection: View {
                 }
             }
             .accessibilityIdentifier("timeline-player")
+    }
+
+    /// The annotation banner on screen at the playhead, as the final video
+    /// shows it; nil when there's none, previews are off, or an item's
+    /// being dragged (the playhead's then at the banner's end, where it's
+    /// already closed). Where banners overlap, the later one's shown.
+    private var bannerAtPlayhead: CGImage? {
+        guard showsBannerPreview, model.drag == nil else { return nil }
+        let seconds = model.playheadSeconds
+        guard
+            let item = annotationContent.placed
+                .filter({ $0.start <= seconds && seconds < $0.end })
+                .max(by: { $0.start < $1.start }),
+            case .annotation(let id) = item.id,
+            let annotation = annotations.first(where: { $0.id == id }),
+            let preview = model.bannerPreview(for: annotation.text)
+        else { return nil }
+        return preview.image(atSeconds: seconds - item.start)
+    }
+
+    /// `banner` where the final video puts it, over the footage as the
+    /// player fits it: the final video fills its frame with the same 16:9
+    /// footage, so the banner's place in that frame maps straight across.
+    private func bannerOverlay(_ banner: CGImage) -> some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / 16, proxy.size.height / 9)
+            let video = CGRect(
+                x: (proxy.size.width - 16 * scale) / 2, y: (proxy.size.height - 9 * scale) / 2,
+                width: 16 * scale, height: 9 * scale)
+            let placement = AnnotationBannerPreview.placementInFrame
+            Image(decorative: banner, scale: 1)
+                .resizable()
+                .frame(
+                    width: placement.width * video.width,
+                    height: placement.height * video.height)
+                .position(
+                    x: video.minX + placement.midX * video.width,
+                    y: video.minY + placement.midY * video.height)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var zoomControls: some View {

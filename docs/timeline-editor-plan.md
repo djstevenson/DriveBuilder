@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0–4 done (notes below); phase 5 (optional polish) is next if wanted.
+Status: phases 0–5 done (notes below); next is lanes for camera overrides and chapters, if wanted.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -311,6 +311,28 @@ changes to annotations and route-map labels, in `JourneyEditor.swift`.
   it isn't plain lock contention. The runs were launched from a sandboxed
   shell, which may be involved; worth watching for "disk I/O error" alerts
   in normal use.
+
+## Phase 5 notes (2026-12-04)
+
+- **Jump between items:** ⌥← and ⌥→, and buttons at either end of the
+  transport, select the nearest item before or after the playhead on any
+  lane and move the playhead to it.
+- **Front Footage row:** thumbnails under the ruler, made as they scroll
+  into view (`Filmstrip.swift`). They sit on a power-of-two grid of times
+  (`TimelineViewport.thumbnailTiles`), so zooming reuses most of them; they
+  are taken loosely (nearest keyframe within half a tile) zoomed out, and
+  exactly once tiles are under a second. On journey 3 the first screen
+  filled in about 1.6 s, and quarter-second tiles at a join in about 3 s.
+  Dragging across the row scrubs, like the ruler.
+- **Banner preview:** while the playhead is inside an annotation's span,
+  the player shows its banner as the final video will, drawn by the real
+  renderer (`AnnotationBannerPreview`) and placed by the final video's
+  layout. A Banner Preview button in the header turns it off; it's hidden
+  while dragging, as the playhead is then at the banner's end, where it has
+  closed.
+- **No sign preview:** route-map signs appear on the animated route map,
+  not over the drive footage, so drawing them over the video would show
+  something the final video never does.
 
 ## Decisions
 

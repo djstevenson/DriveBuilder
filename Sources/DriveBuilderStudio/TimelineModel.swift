@@ -314,6 +314,21 @@ final class TimelineModel {
 
     // MARK: - Following the player
 
+    // MARK: - Banner previews
+
+    /// Annotation banners by their text, kept because making one draws the
+    /// text. Not observed: it's filled while the view's body is evaluated.
+    @ObservationIgnored private var bannerPreviews: [String: AnnotationBannerPreview] = [:]
+
+    /// The banner for an annotation with `text`, made on first use; nil for
+    /// text with nothing to scroll.
+    func bannerPreview(for text: String) -> AnnotationBannerPreview? {
+        if let preview = bannerPreviews[text] { return preview }
+        let preview = AnnotationBannerPreview(text: text)
+        bannerPreviews[text] = preview
+        return preview
+    }
+
     private func observeTime() {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = player.addPeriodicTimeObserver(

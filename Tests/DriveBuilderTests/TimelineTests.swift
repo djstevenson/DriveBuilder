@@ -460,3 +460,38 @@ private func journeyWithFootage() throws -> (store: TelemetryStore, path: String
         String(describing: error).contains("only has 2.0s after its start offset")
     }
 }
+
+// MARK: - Annotation banner preview
+
+@Test func aBannerPreviewShowsTheBannerOnlyDuringItsRun() throws {
+    let preview = try #require(AnnotationBannerPreview(text: "Into\nFordingbridge"))
+    #expect(
+        preview.durationSeconds
+            == AnnotationRenderer(text: "Into Fordingbridge").durationSeconds)
+
+    let middle = try #require(preview.image(atSeconds: preview.durationSeconds / 2))
+    #expect(middle.width == AnnotationRenderer.defaultWidth)
+    #expect(middle.height == AnnotationRenderer.defaultHeight)
+    #expect(preview.image(atSeconds: -0.1) == nil)
+    #expect(preview.image(atSeconds: preview.durationSeconds + 0.1) == nil)
+    #expect(AnnotationBannerPreview(text: " \n ") == nil)
+
+    // Mid-run, the band is open across the whole banner: its bottom-left
+    // pixel is the translucent band, not transparent.
+    let context = try LayerCompositor.bitmapContext(width: 1, height: 1)
+    context.draw(middle, in: CGRect(x: 0, y: 0, width: middle.width, height: middle.height))
+    let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+    // Stored blue, green, red, alpha (see `rgb(of:at:)`): a translucent
+    // black band (alpha 0.6), not a transparent pixel.
+    #expect(pixel[3] > 100)
+    #expect(pixel[0] < 10 && pixel[1] < 10 && pixel[2] < 10)
+}
+
+@Test func aBannerPreviewSitsInTheFinalFramesBottomLeftCorner() {
+    let placement = AnnotationBannerPreview.placementInFrame
+    let inset = FinalVideoComposer.defaultEdgeInset
+    #expect(abs(placement.minX * 3840 - inset) < 1e-9)
+    #expect(abs(placement.maxY * 2160 - (2160 - inset)) < 1e-9)
+    #expect(abs(placement.width * 3840 - Double(AnnotationRenderer.defaultWidth)) < 1e-9)
+    #expect(placement.maxX < 1)
+}
