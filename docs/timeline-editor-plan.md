@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: proposal, not started (captured 2026-12-03).
+Status: agreed, not started (captured 2026-12-03; decisions below).
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -66,7 +66,6 @@ change, so decide it deliberately rather than by accident.
 1. **`JourneyLibrary.drivePreview(journeyID:) -> AVComposition`**
    - Front footage for each segment, trimmed by its start offset and length,
      joined end to end so the composition's time equals drive seconds.
-   - Optionally `dials.mov` as a second video track (see open question 1).
    - Reuses the segment logic in `FinalVideoComposer.SegmentFootage` and
      `placeSegments`. Pull that out into a shared helper rather than copying
      it.
@@ -166,15 +165,12 @@ should mostly be new `TimelineItem` adapters.
   measures the text with CoreText, so the bar lengths are exact. It does
   mean re-measuring when text changes, which is cheap.
 
-## Open questions
+## Decisions
 
-1. **What should the preview show?** Front footage only is simplest. Front
-   footage with `dials.mov` composited in its corner gives more context, but
-   only works once dials has been rendered and is up to date.
-   *Leaning: front footage only to start.*
-2. **Timeline section or separate window?** A section in the journey window
-   reuses everything that's already loaded. A separate window gives more
-   room for the player. *Leaning: section to start.*
-3. **Is snapping when the car is stopped acceptable** (with the ghost showing
-   where the item will land), at least until a per-item nudge proves
-   necessary?
+1. **Preview shows front footage only.** `drivePreview` builds a single
+   video track from each segment's front footage; no `dials.mov` overlay.
+2. **The timeline is a section in the journey window** (`JourneySection
+   .timeline`), not a separate window.
+3. **Snapping when the car is stopped is acceptable.** Items stay stored by
+   location only; the drag ghost shows where an item will land. No per-item
+   seconds nudge, and no schema change.
