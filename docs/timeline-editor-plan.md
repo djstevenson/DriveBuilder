@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0–3 done (notes below); phase 4 (undo) next.
+Status: phases 0–4 done (notes below); phase 5 (optional polish) is next if wanted.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -282,6 +282,33 @@ Items can now be moved, added, edited, and deleted from the timeline.
 - **Checked by a scripted drag, drop, and add** against a copy of the
   database, with in-app snapshots. Real mouse drags, double-clicks, context
   menus, and the keyboard shortcuts haven't been tried yet.
+
+## Phase 4 notes (2026-12-03)
+
+Edit > Undo (⌘Z) and Redo (⇧⌘Z) in a journey window step through its
+changes to annotations and route-map labels, in `JourneyEditor.swift`.
+
+- **Wider than the timeline:** every add, edit, move, and delete of an
+  annotation or label goes through the editor, from the timeline, the
+  forms, or the Annotations and Route Map Labels lists. Chapters, camera
+  overrides, and segments aren't covered yet.
+- **Each change is one item moving between two states,** either of which
+  may be "not there", so undo is the same move in reverse.
+- **A deleted item comes back under its old id,** so earlier steps that name
+  it still find it. The store's inserts take an optional id for this, and
+  report a clash as `rowExists` rather than as a duplicate video name.
+- **Redo is registered synchronously inside each undo,** as `UndoManager`
+  only files it as the redo then; the database work follows in a queue, so
+  a quick run of undos reaches the database in order.
+- **Checked by a scripted run** against a copy of the database: delete,
+  move, and add each undone, redone, and undone again, ending identical to
+  the start, with the Edit menu names right.
+- **Open question:** in those runs, a write in the first second or so after
+  a journey window opened failed with `SQLITE_IOERR_LOCK` (errno `EBADF`);
+  five seconds later the same write worked. A busy timeout didn't help, so
+  it isn't plain lock contention. The runs were launched from a sandboxed
+  shell, which may be involved; worth watching for "disk I/O error" alerts
+  in normal use.
 
 ## Decisions
 

@@ -79,11 +79,23 @@ package struct JourneyLibrary: Sendable {
     /// `TelemetryStoreError.duplicateAnnotation` if `video` already names
     /// an annotation on that journey.
     @concurrent
+    @discardableResult
     package func addAnnotation(
         journeyID: Int64, video: String, text: String, endLocation: TrackLocation
-    ) async throws {
+    ) async throws -> Int64 {
         try TelemetryStore(path: databasePath).insertAnnotation(
             journeyID: journeyID, video: video, text: text, endLocation: endLocation)
+    }
+
+    /// Puts back a deleted annotation under its old id, as undoing the
+    /// delete. Throws `TelemetryStoreError.rowExists` if the id's been
+    /// taken since.
+    @concurrent
+    package func restoreAnnotation(
+        id: Int64, journeyID: Int64, video: String, text: String, endLocation: TrackLocation
+    ) async throws {
+        try TelemetryStore(path: databasePath).insertAnnotation(
+            journeyID: journeyID, video: video, text: text, endLocation: endLocation, id: id)
     }
 
     /// Rewrites one annotation's fields. Throws
@@ -178,14 +190,28 @@ package struct JourneyLibrary: Sendable {
     /// Adds one route-map label for `journeyID`. A nil `distance` means
     /// the renderer's default gap.
     @concurrent
+    @discardableResult
     package func addRouteMapLabel(
         journeyID: Int64, revealLocation: TrackLocation, title: String, subtitle: String,
         location: RouteMapLabel.Location, distance: Double?
-    ) async throws {
+    ) async throws -> Int64 {
         try TelemetryStore(path: databasePath).insertRouteMapLabel(
             journeyID: journeyID, revealLocation: revealLocation, title: title,
             subtitle: subtitle,
             location: location, distance: distance)
+    }
+
+    /// Puts back a deleted route-map label under its old id, as undoing the
+    /// delete. Throws `TelemetryStoreError.rowExists` if the id's been
+    /// taken since.
+    @concurrent
+    package func restoreRouteMapLabel(
+        id: Int64, journeyID: Int64, revealLocation: TrackLocation, title: String,
+        subtitle: String, location: RouteMapLabel.Location, distance: Double?
+    ) async throws {
+        try TelemetryStore(path: databasePath).insertRouteMapLabel(
+            journeyID: journeyID, revealLocation: revealLocation, title: title,
+            subtitle: subtitle, location: location, distance: distance, id: id)
     }
 
     /// Rewrites one route-map label's fields.

@@ -16,8 +16,9 @@ struct TimelineSection: View {
     let routeMapLabels: [RouteMapLabel]
     /// The journey's track, for when items happen; nil while loading.
     let placement: JourneyPlacement?
-    /// Re-reads a section's items after the timeline changes them.
-    let reload: (JourneySection) async -> Void
+    /// Moves items undoably, and re-reads their section after undo or
+    /// redo.
+    let editor: JourneyEditor
 
     @FocusState private var isFocused: Bool
 
@@ -223,23 +224,30 @@ struct TimelineSection: View {
     }
 
     /// Stores `location` as the item's (an annotation's end, a label's
-    /// reveal), keeping everything else about it, and re-reads its section.
+    /// reveal), keeping everything else about it, undoably, and re-reads
+    /// its section.
     private func move(_ id: TimelineItemID, to location: TrackLocation) async {
-        let library = JourneyLibrary(databasePath: studio.databasePath)
         do {
             switch id {
             case .annotation(let id):
                 guard let annotation = annotations.first(where: { $0.id == id }) else { return }
-                try await library.updateAnnotation(
-                    id: id, video: annotation.video, text: annotation.text,
-                    endLocation: location)
-                await reload(.annotations)
+                try await editor.update(
+                    id: id, from: .init(annotation),
+                    to: .annotation(
+                        journeyID: annotation.journeyID, video: annotation.video,
+                        text: annotation.text, endLocation: location),
+                    named: "Move Annotation")
+                await editor.reload(.annotations)
             case .routeMapLabel(let id):
                 guard let label = routeMapLabels.first(where: { $0.id == id }) else { return }
-                try await library.updateRouteMapLabel(
-                    id: id, revealLocation: location, title: label.title,
-                    subtitle: label.subtitle, location: label.location, distance: label.distance)
-                await reload(.routeMapLabels)
+                try await editor.update(
+                    id: id, from: .init(label),
+                    to: .routeMapLabel(
+                        journeyID: label.journeyID, revealLocation: location, title: label.title,
+                        subtitle: label.subtitle, location: label.location,
+                        distance: label.distance),
+                    named: "Move Route Map Label")
+                await editor.reload(.routeMapLabels)
             }
         } catch {
             presenter.showFailure(

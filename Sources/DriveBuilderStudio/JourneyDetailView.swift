@@ -88,6 +88,10 @@ struct JourneyDetailView: View {
     /// The Timeline section's player and playhead, kept while other
     /// sections show.
     @State private var timeline = TimelineModel()
+    /// Makes changes to annotations and route-map labels undoably, with
+    /// this window's undo manager.
+    @State private var editor = JourneyEditor()
+    @Environment(\.undoManager) private var undoManager
     /// Each output's state, keyed by `RenderComponent.id`; re-read whenever
     /// an output or anything it's rendered from changes.
     @State private var renderStates: [String: RenderState] = [:]
@@ -133,6 +137,12 @@ struct JourneyDetailView: View {
                 JourneyPresenter(
                     showSheet: { sheet = $0 }, confirmDeletion: { deletion = $0 },
                     showFailure: { failure = $0 }))
+        }
+        .onChange(of: undoManager, initial: true) { _, undoManager in
+            editor.databasePath = model.databasePath
+            editor.undoManager = undoManager
+            editor.reload = { await reload($0) }
+            editor.showFailure = { failure = $0 }
         }
         .task(id: ItemsLoadKey(journeyID: journey.id, outputsVersion: model.outputsVersion)) {
             await loadSegments()
@@ -222,7 +232,7 @@ struct JourneyDetailView: View {
             TimelineSection(
                 model: timeline, journey: journey, segments: segments, annotations: annotations,
                 routeMapLabels: routeMapLabels, placement: placement,
-                reload: { await reload($0) })
+                editor: editor)
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
         case .routeMapLabels:
@@ -244,27 +254,27 @@ struct JourneyDetailView: View {
         switch sheet {
         case .addAnnotation(let location):
             AnnotationForm(
-                journey: journey, databasePath: path, initialLocation: location,
+                journey: journey, editor: editor, initialLocation: location,
                 placement: placement
             ) {
                 Task { await reload(.annotations) }
             }
         case .editAnnotation(let annotation):
             AnnotationForm(
-                journey: journey, databasePath: path, annotation: annotation, placement: placement
+                journey: journey, editor: editor, annotation: annotation, placement: placement
             ) {
                 Task { await reload(.annotations) }
             }
         case .addRouteMapLabel(let location):
             RouteMapLabelForm(
-                journey: journey, databasePath: path, initialLocation: location,
+                journey: journey, editor: editor, initialLocation: location,
                 placement: placement
             ) {
                 Task { await reload(.routeMapLabels) }
             }
         case .editRouteMapLabel(let label):
             RouteMapLabelForm(
-                journey: journey, databasePath: path, label: label, placement: placement
+                journey: journey, editor: editor, label: label, placement: placement
             ) {
                 Task { await reload(.routeMapLabels) }
             }
@@ -311,10 +321,12 @@ struct JourneyDetailView: View {
         do {
             switch deletion {
             case .annotation(let annotation):
-                try await library.deleteAnnotation(id: annotation.id)
+                try await editor.delete(
+                    id: annotation.id, .init(annotation), named: "Delete Annotation")
                 await reload(.annotations)
             case .routeMapLabel(let label):
-                try await library.deleteRouteMapLabel(id: label.id)
+                try await editor.delete(
+                    id: label.id, .init(label), named: "Delete Route Map Label")
                 await reload(.routeMapLabels)
             case .chapter(let chapter):
                 try await library.deleteChapter(id: chapter.id)
