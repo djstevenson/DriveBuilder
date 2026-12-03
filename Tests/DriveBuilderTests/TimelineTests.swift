@@ -299,6 +299,41 @@ private func viewport() -> TimelineViewport {
     #expect(viewport.ticks.filter(\.isMajor).count >= 2)
 }
 
+@Test func thumbnailTilesCoverTheViewOnAPowerOfTwoGrid() throws {
+    var viewport = viewport()
+    for factor in [1.0, 7, 60, 1e9] {
+        viewport.zoom(by: factor, anchorX: 400)
+        let (spacing, times) = viewport.thumbnailTiles(tileWidth: 80)
+        // Wide enough, but no more than twice as wide as asked.
+        #expect(spacing * viewport.pointsPerSecond >= 80 - 1e-9 || spacing >= 1 / 29.997)
+        #expect(spacing * viewport.pointsPerSecond < 160 + 1e-9 || spacing <= 1 / 29.997 * 2)
+        #expect(abs(log2(spacing) - log2(spacing).rounded()) < 1e-9)
+        // From the tile covering the leading edge to the one covering the
+        // trailing edge, a spacing apart, all within the drive.
+        let first = try #require(times.first)
+        let last = try #require(times.last)
+        #expect(first <= viewport.start && first + spacing > viewport.start)
+        #expect(last + spacing >= min(viewport.end, 3740) - 1e-9)
+        #expect(times.allSatisfy { $0 >= 0 && $0 < 3740 })
+        for (a, b) in zip(times, times.dropFirst()) {
+            #expect(abs(b - a - spacing) < 1e-9)
+        }
+    }
+}
+
+@Test func zoomingInKeepsEveryOtherThumbnail() {
+    var viewport = viewport()
+    viewport.zoom(by: 8, anchorX: 0)
+    let (spacing, times) = viewport.thumbnailTiles(tileWidth: 80)
+    viewport.zoom(by: 2, anchorX: 0)
+    let (finer, finerTimes) = viewport.thumbnailTiles(tileWidth: 80)
+    #expect(finer == spacing / 2)
+    // Every tile at the finer zoom that starts on the coarser grid is one
+    // already made.
+    let reused = finerTimes.filter { Set(times).contains($0) }
+    #expect(reused.count >= finerTimes.count / 2)
+}
+
 @Test func snappingPullsToANearbyTargetOnScreen() {
     var viewport = viewport()
     viewport.zoom(by: 100, anchorX: 0)

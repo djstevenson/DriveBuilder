@@ -77,6 +77,10 @@ struct TimelineLanes: View {
     static let headerWidth = 180.0
     static let rulerHeight = 26.0
     static let laneHeight = 40.0
+    static let footageHeight = 48.0
+    /// The narrowest a footage thumbnail is drawn: about 16:9 at the row's
+    /// height.
+    static let thumbnailWidth = 80.0
 
     var body: some View {
         HStack(spacing: 0) {
@@ -85,7 +89,9 @@ struct TimelineLanes: View {
             Divider()
             tracks
         }
-        .frame(height: Self.rulerHeight + Double(lanes.count) * (Self.laneHeight + 1))
+        .frame(
+            height: Self.rulerHeight + Self.footageHeight + 1
+                + Double(lanes.count) * (Self.laneHeight + 1))
     }
 
     // MARK: - Lane names
@@ -94,6 +100,13 @@ struct TimelineLanes: View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear
                 .frame(height: Self.rulerHeight)
+            Divider()
+            Text("Front Footage")
+                .font(.appCallout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: Self.footageHeight)
             ForEach(lanes) { lane in
                 Divider()
                 HStack(spacing: 6) {
@@ -135,6 +148,8 @@ struct TimelineLanes: View {
                 if let viewport = model.viewport {
                     VStack(spacing: 0) {
                         ruler(viewport)
+                        Divider()
+                        footage(viewport)
                         ForEach(lanes) { lane in
                             Divider()
                             laneRow(lane, viewport: viewport)
@@ -191,6 +206,59 @@ struct TimelineLanes: View {
         )
         .help("Click or drag to move the playhead")
         .accessibilityIdentifier("timeline-ruler")
+    }
+
+    /// The footage as a strip of thumbnails, made as they come into view.
+    /// Drags across it scrub, like the ruler.
+    private func footage(_ viewport: TimelineViewport) -> some View {
+        let (spacing, times) = viewport.thumbnailTiles(tileWidth: Self.thumbnailWidth)
+        // Zoomed out, the nearest keyframe within half a tile will do and
+        // is far quicker; zoomed in to a few frames a tile, only the exact
+        // frame looks right.
+        let tolerance = spacing >= 1 ? spacing / 2 : 0
+        let thumbnails = model.filmstrip.thumbnails
+        return Canvas { context, size in
+            let width = spacing * viewport.pointsPerSecond
+            for time in times {
+                let tile = CGRect(
+                    x: viewport.x(atSeconds: time), y: 0, width: width - 1, height: size.height)
+                guard let image = thumbnails[time]?.image else {
+                    context.fill(Path(tile), with: .color(.secondary.opacity(0.15)))
+                    continue
+                }
+                // Fills the tile, cropping whichever dimension overflows.
+                let scale = max(
+                    tile.width / Double(image.width), tile.height / Double(image.height))
+                let drawn = CGSize(
+                    width: Double(image.width) * scale, height: Double(image.height) * scale)
+                var tileContext = context
+                tileContext.clip(to: Path(tile))
+                tileContext.draw(
+                    Image(decorative: image, scale: 1),
+                    in: CGRect(
+                        x: tile.midX - drawn.width / 2, y: tile.midY - drawn.height / 2,
+                        width: drawn.width, height: drawn.height))
+            }
+        }
+        .frame(width: viewport.width, height: Self.footageHeight)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    model.seek(to: viewport.seconds(atX: value.location.x))
+                }
+        )
+        .task(id: FootageRequest(times: times, tolerance: tolerance)) {
+            await model.filmstrip.load(times, tolerance: tolerance)
+        }
+        .accessibilityIdentifier("timeline-footage")
+    }
+
+    /// What the footage row needs made: changes as tiles scroll into view
+    /// or the zoom changes, restarting the work for the new set.
+    private struct FootageRequest: Equatable {
+        let times: [Double]
+        let tolerance: Double
     }
 
     private func laneRow(_ lane: TimelineLane, viewport: TimelineViewport) -> some View {

@@ -164,6 +164,27 @@ package struct TimelineViewport: Sendable, Equatable {
         return abs(ratio - ratio.rounded()) < 1e-6
     }
 
+    // MARK: - Thumbnails
+
+    /// Where a strip of thumbnails at least `tileWidth` points wide goes
+    /// across the view: `spacing` seconds apart (each tile is that wide in
+    /// time), and the drive times the visible tiles start at.
+    ///
+    /// The spacing is a power of two seconds, down to about a frame, so the
+    /// tiles at one zoom are mostly also tiles at the next: zooming reuses
+    /// the thumbnails already made rather than asking for a fresh set.
+    package func thumbnailTiles(tileWidth: Double) -> (spacing: Double, times: [Double]) {
+        let needed = max(tileWidth / pointsPerSecond, 1 / framesPerSecond)
+        let spacing = pow(2, (log2(needed)).rounded(.up))
+        guard duration > 0 else { return (spacing, []) }
+        let first = Int((start / spacing).rounded(.down))
+        let last = Int((min(end, duration) / spacing).rounded(.down))
+        let times = (first...max(first, last))
+            .map { Double($0) * spacing }
+            .filter { $0 < duration }
+        return (spacing, times)
+    }
+
     // MARK: - Snapping
 
     /// `seconds`, or the nearest of `targets` (the playhead, say) if one is

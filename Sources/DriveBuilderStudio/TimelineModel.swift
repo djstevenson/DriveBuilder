@@ -23,6 +23,8 @@ final class TimelineModel {
     }
 
     private(set) var load = Load.idle
+    /// Thumbnails of the preview's footage, for the footage row.
+    let filmstrip = Filmstrip()
     let player = AVPlayer()
     /// Drive seconds at the playhead. Follows a seek at once, rather than
     /// when the player catches up, so the playhead tracks the pointer.
@@ -101,6 +103,7 @@ final class TimelineModel {
             guard loadedKey == key else { return }
             player.replaceCurrentItem(with: AVPlayerItem(asset: preview.asset))
             load = .loaded(preview)
+            filmstrip.reset(asset: preview.asset)
             observeTime()
             // A rebuilt preview keeps the playhead where it was, if the
             // drive still reaches it.
