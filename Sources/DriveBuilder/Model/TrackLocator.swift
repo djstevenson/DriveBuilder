@@ -132,6 +132,13 @@ struct TrackLocator: Sendable {
         }
     }
 
+    /// Seconds from the origin to the last sample; nil for an empty track.
+    var endSeconds: Double? {
+        guard let first = records.first?.timestamp, let last = records.last?.timestamp
+        else { return nil }
+        return last.timeIntervalSince(origin ?? first)
+    }
+
     /// Where the track was `seconds` after the origin, interpolated between
     /// samples: the inverse of `locate(_:)`, for turning a time read off the
     /// footage into a location. Nil outside the recorded track.

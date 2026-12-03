@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phase 0 done (results below); phase 1 next.
+Status: phases 0 and 1 done (notes below); phase 2 next.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -74,16 +74,19 @@ change, so decide it deliberately rather than by accident.
 2. **Additions to `JourneyPlacement`:**
    - `location(atDriveSeconds:)`, a direct pass-through. (Today it's only
      reachable through the `.dials` clock.)
-   - `roundTrip(driveSeconds:) -> Result<Placement, TrackLocatorError>`,
-     which places the location found at a time. This drives the drag ghost.
+   - `drop(atDriveSeconds:) -> Result<Drop, TrackLocatorError>?`, which
+     places the location found at a time: where a dropped item will land.
+     This drives the drag ghost.
    - `driveDuration` and the segment start times, for the ruler.
    - `annotationSpan(text:end:) -> ClosedRange<Double>`, which also checks
      the banner doesn't start before the drive (`AnnotationTooEarlyError`)
      and flags overlapping banners.
-3. **`TimelineScale`**, a pure value type:
+3. **`TimelineViewport`** (named `TimelineScale` in the first draft), a
+   pure value type:
    - Converts between drive seconds and x position given zoom and scroll.
-   - Picks tick spacing for the ruler.
-   - Snaps times to frames (using the front track's `nominalFrameRate`).
+   - Picks tick spacing for the ruler, down to frame ticks.
+   - Zooms about an anchor, scrolls, pages to reveal the playhead, and
+     follows the view's width, all clamped to the drive and the zoom limits.
    - Snaps a dragged item to the playhead within a few pixels.
 
 ### Studio
@@ -146,7 +149,7 @@ change, so decide it deliberately rather than by accident.
 | Phase | Scope | Done when |
 |---|---|---|
 | 0. Spike | Build `drivePreview` for a multi-segment journey and measure loose seeks, exact seeks, and `step(byCount:)` on the 4K footage, across a segment join | Exact seeks are fast enough by feel, or we decide to use proxies (see risks) |
-| 1. Package | `drivePreview`, the placement helpers, `TimelineScale`, `annotationSpan` | Swift Testing tests against the A338 fixture: time→location→time round trips, ambiguity and stopped-car snapping, scale and tick maths |
+| 1. Package | `drivePreview`, the placement helpers, `TimelineViewport`, `annotationSpan` | Swift Testing tests against the A338 fixture: time→location→time round trips, ambiguity and stopped-car snapping, scale and tick maths |
 | 2. Read-only timeline | Section, player, transport, ruler, both lanes, playhead, zoom, click to select or seek | Screenshot check of a real journey; items line up with the existing list captions |
 | 3. Editing | Drag to move with ghost and validation, add at the playhead, edit/delete via the existing sheets, keyboard shortcuts | Moving an annotation updates the Annotations list caption and marks final.mov out of date |
 | 4. Undo | Add, move, and delete in the timeline | Undo and redo round-trip in the database |
@@ -199,6 +202,28 @@ What this means for the design:
   anyway, as they're stored as locations.
 - **Segment joins need no special handling.** Seeks and steps across them
   behave like anywhere else.
+
+## Phase 1 notes (2026-12-03)
+
+Built as planned, in `JourneyPlacement.swift`, `TimelineViewport.swift`, and
+`DrivePreview.swift`, with tests in `TimelineTests.swift`. Changes from the
+first draft:
+
+- **No frame snapping in the viewport.** Phase 0 found the footage's frame
+  rate varies slightly, and items are stored as locations anyway, so only
+  the ruler's frame ticks use the frame rate (rounded to a whole 30 fps).
+- **`roundTrip` became `drop(atDriveSeconds:)`.** It returns the location
+  to store as well as where it lands, and bypasses the placement cache so a
+  drag doesn't fill it with one-off locations.
+- **Overlapping banners are flagged.** `overlappingSpans(_:)` finds them.
+  The final composer draws overlapping annotations on top of each other
+  without any warning, so the annotation lane should show it.
+- **A drop costs about 10 ms in a debug build** (2.4 ms in release) on the
+  fixture's 38,000 samples, as it scans the whole track. Phase 3 should
+  coalesce drops like seeks, computing only the latest pointer position,
+  off the main thread.
+- **On the fixture journey,** drops made while moving land within 0.05 s
+  of where they were made, and none lands later than it was made.
 
 ## Decisions
 
