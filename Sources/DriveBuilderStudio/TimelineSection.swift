@@ -3,10 +3,12 @@ import SwiftUI
 
 /// The journey window's Timeline section: the drive's front footage in a
 /// player, with a lane each for annotations and route-map labels below,
-/// laid out on the drive's clock. Read-only for now: click to move the
-/// playhead or select an item, scroll and pinch to move and zoom.
+/// laid out on the drive's clock. Click to move the playhead or select an
+/// item, drag an item to move it, double-click (or ⏎) to edit it, ⌫ to
+/// delete it; scroll and pinch to move and zoom.
 struct TimelineSection: View {
     @Environment(StudioModel.self) private var studio
+    @Environment(\.journeyPresenter) private var presenter
     @Bindable var model: TimelineModel
     let journey: JourneySummary
     let segments: [JourneySegment]
@@ -14,11 +16,23 @@ struct TimelineSection: View {
     let routeMapLabels: [RouteMapLabel]
     /// The journey's track, for when items happen; nil while loading.
     let placement: JourneyPlacement?
+    /// Re-reads a section's items after the timeline changes them.
+    let reload: (JourneySection) async -> Void
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
         SectionPage(title: "Timeline") {
+            Button("Add Annotation", systemImage: "plus") {
+                add(toLane: "annotations")
+            }
+            .help("Add an annotation finishing at the playhead")
+            .disabled(placement == nil)
+            Button("Add Label", systemImage: "plus") {
+                add(toLane: "route-map-labels")
+            }
+            .help("Add a route map label appearing at the playhead")
+            .disabled(placement == nil)
             zoomControls
         } content: {
             VStack(spacing: 0) {
@@ -27,7 +41,9 @@ struct TimelineSection: View {
                 TimelineTransportBar(model: model, placement: placement)
                 Divider()
                 if let preview = model.preview {
-                    TimelineLanes(model: model, lanes: lanes, segmentStarts: preview.segmentStarts)
+                    TimelineLanes(
+                        model: model, lanes: lanes, segmentStarts: preview.segmentStarts,
+                        placement: placement, actions: actions)
                 }
             }
         }
@@ -45,6 +61,16 @@ struct TimelineSection: View {
             } else {
                 model.step(frames: direction)
             }
+            return .handled
+        }
+        .onKeyPress(.return) {
+            guard let selection = model.selection else { return .ignored }
+            edit(selection)
+            return .handled
+        }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard let selection = model.selection else { return .ignored }
+            delete(selection)
             return .handled
         }
         .onAppear { isFocused = true }
@@ -105,13 +131,123 @@ struct TimelineSection: View {
     private var lanes: [TimelineLane] {
         [
             TimelineLane(
-                id: "annotations", title: "Annotations", colour: .yellow,
+                id: "annotations", title: "Annotations", itemName: "Annotation",
+                colour: .yellow,
                 content: annotationContent),
             TimelineLane(
-                id: "route-map-labels", title: "Route Map Labels", colour: .teal,
+                id: "route-map-labels", title: "Route Map Labels", itemName: "Label",
+                colour: .teal,
                 content: routeMapLabelContent),
         ]
     }
+
+    // MARK: - Editing
+
+    private var actions: TimelineActions {
+        TimelineActions(
+            edit: edit, delete: delete, moveToPlayhead: moveToPlayhead, drop: drop,
+            addAtPlayhead: add(toLane:))
+    }
+
+    private func edit(_ id: TimelineItemID) {
+        switch id {
+        case .annotation(let id):
+            if let annotation = annotations.first(where: { $0.id == id }) {
+                presenter.showSheet(.editAnnotation(annotation))
+            }
+        case .routeMapLabel(let id):
+            if let label = routeMapLabels.first(where: { $0.id == id }) {
+                presenter.showSheet(.editRouteMapLabel(label))
+            }
+        }
+    }
+
+    private func delete(_ id: TimelineItemID) {
+        switch id {
+        case .annotation(let id):
+            if let annotation = annotations.first(where: { $0.id == id }) {
+                presenter.confirmDeletion(.annotation(annotation))
+            }
+        case .routeMapLabel(let id):
+            if let label = routeMapLabels.first(where: { $0.id == id }) {
+                presenter.confirmDeletion(.routeMapLabel(label))
+            }
+        }
+    }
+
+    /// Opens the lane's add sheet with the location at the playhead filled
+    /// in; the sheet shows if that's somewhere it can't be placed.
+    private func add(toLane lane: String) {
+        let location = placement?.location(atDriveSeconds: model.playheadSeconds)
+        presenter.showSheet(
+            lane == "annotations"
+                ? .addAnnotation(at: location) : .addRouteMapLabel(at: location))
+    }
+
+    /// Moves the item to wherever the drive is at the playhead: for putting
+    /// it on an exact frame, stepped to first.
+    private func moveToPlayhead(_ id: TimelineItemID) {
+        guard let placement else { return }
+        switch placement.drop(atDriveSeconds: model.playheadSeconds) {
+        case .success(let drop):
+            Task {
+                await move(id, to: drop.location)
+                model.seek(to: drop.placement.driveSeconds)
+            }
+        case .failure(let error):
+            presenter.showFailure(
+                JourneyFailure(title: "Can\u{2019}t move it here", message: error.description))
+        case nil:
+            presenter.showFailure(
+                JourneyFailure(
+                    title: "Can\u{2019}t move it here",
+                    message: "The playhead is off the recorded track."))
+        }
+    }
+
+    /// Saves a dragged item where it lands, then lets the drag go once the
+    /// lanes show it there. One dropped where it can't be placed goes back.
+    private func drop() {
+        guard let placement else {
+            model.endDrag()
+            return
+        }
+        Task {
+            defer { model.endDrag() }
+            guard let drag = model.drag, let landing = await model.dropLanding(on: placement),
+                case .success(let drop) = landing.result
+            else { return }
+            await move(drag.id, to: drop.location)
+            model.seek(to: drop.placement.driveSeconds)
+        }
+    }
+
+    /// Stores `location` as the item's (an annotation's end, a label's
+    /// reveal), keeping everything else about it, and re-reads its section.
+    private func move(_ id: TimelineItemID, to location: TrackLocation) async {
+        let library = JourneyLibrary(databasePath: studio.databasePath)
+        do {
+            switch id {
+            case .annotation(let id):
+                guard let annotation = annotations.first(where: { $0.id == id }) else { return }
+                try await library.updateAnnotation(
+                    id: id, video: annotation.video, text: annotation.text,
+                    endLocation: location)
+                await reload(.annotations)
+            case .routeMapLabel(let id):
+                guard let label = routeMapLabels.first(where: { $0.id == id }) else { return }
+                try await library.updateRouteMapLabel(
+                    id: id, revealLocation: location, title: label.title,
+                    subtitle: label.subtitle, location: label.location, distance: label.distance)
+                await reload(.routeMapLabels)
+            }
+        } catch {
+            presenter.showFailure(
+                JourneyFailure(title: "Could not move it", message: String(describing: error)))
+        }
+    }
+
+    // MARK: - Lane contents
 
     /// Each annotation as the span its banner's on screen, with a warning
     /// if it starts before the drive, finishes after it, or overlaps
@@ -226,7 +362,9 @@ private struct TimelineTransportBar: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if let preview = model.preview, preview.segmentStarts.count > 1 {
+            if let drag = model.drag {
+                dragStatus(drag)
+            } else if let preview = model.preview, preview.segmentStarts.count > 1 {
                 let index = preview.segmentStarts.lastIndex { $0 <= model.playheadSeconds } ?? 0
                 Text("Segment \(index + 1) of \(preview.segmentStarts.count)")
                     .font(.appCaption)
@@ -235,6 +373,30 @@ private struct TimelineTransportBar: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 6)
+    }
+
+    /// Where the item being dragged would land, or why it can't go there.
+    @ViewBuilder private func dragStatus(_ drag: TimelineModel.Drag) -> some View {
+        switch drag.landing?.result {
+        case .success(let drop):
+            let lands = drop.placement.driveSeconds
+            // More than a frame short of the pointer: the car was stopped.
+            let snapsBack = drag.proposedKeyTime - lands > 1 / 30.0
+            Text(
+                "Lands at \(timecode(lands))"
+                    + (snapsBack ? " \u{2013} where the car arrived, as it was stopped here" : ""))
+                .font(.appCaption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("timeline-drag-status")
+        case .failure(let failure):
+            Label(failure.reason, systemImage: "xmark.octagon.fill")
+                .font(.appCaption)
+                .foregroundStyle(.red)
+                .lineLimit(2)
+                .accessibilityIdentifier("timeline-drag-status")
+        case nil:
+            EmptyView()
+        }
     }
 
     /// "1:02:03:17": hours, minutes, seconds, and frames into the second,

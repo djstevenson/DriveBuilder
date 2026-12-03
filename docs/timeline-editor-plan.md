@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0–2 done (notes below); phase 3 next, once phase 2 has been tried in Studio.
+Status: phases 0–3 done (notes below); phase 4 (undo) next.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -252,6 +252,36 @@ labels, with a red playhead across them. In `TimelineModel.swift`,
 - **Checked by in-app snapshots,** as screen capture wasn't available. Those
   can't show the video layer, so the picture itself still needs checking
   in Studio.
+
+## Phase 3 notes (2026-12-03)
+
+Items can now be moved, added, edited, and deleted from the timeline.
+
+- **Dragging an item** moves the video with it: the player seeks to where
+  the item would go, so it can be dropped where the sign actually is. The
+  original dims, a dashed ghost shows where it will land (red where it
+  can't), and the transport bar says when it lands, or why it can't. A drop
+  where the car was stopped says it snaps back to where the car arrived.
+  Dropping somewhere it can't be placed leaves the item where it was.
+- **No snapping to the playhead while dragging,** as first planned: the
+  playhead follows the drag, so there's nothing to snap to. Instead,
+  **Move to Playhead** (in an item's context menu) puts it exactly at the
+  playhead, for frame-accurate placing after stepping with the arrow keys.
+- **Landings are worked out off the main actor and coalesced,** as phase 1
+  recommended.
+- **Adding:** Add Annotation and Add Label buttons, and each lane's context
+  menu, open the usual sheet with the location at the playhead filled in.
+- **Editing and deleting:** double-click an item or press ⏎ to edit it in
+  the usual sheet; ⌫ or the context menu to delete it, with the usual
+  confirmation.
+- **Items are positioned by alignment guides,** not offsets, so their click,
+  drag, and tooltip areas are where they're drawn. That made lanes grow to
+  enclose items past their edges, which fed back into the measured width
+  and looped; the lanes are now measured by a `GeometryReader` and pinned to
+  that width.
+- **Checked by a scripted drag, drop, and add** against a copy of the
+  database, with in-app snapshots. Real mouse drags, double-clicks, context
+  menus, and the keyboard shortcuts haven't been tried yet.
 
 ## Decisions
 

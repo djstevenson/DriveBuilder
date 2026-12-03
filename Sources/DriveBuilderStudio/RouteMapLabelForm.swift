@@ -26,9 +26,12 @@ struct RouteMapLabelForm: View {
     @State private var isSaving = false
     @State private var saveError: String?
 
+    /// `initialLocation` fills in a new label's reveal location (the
+    /// timeline's playhead, say).
     init(
         journey: JourneySummary, databasePath: String, label: RouteMapLabel? = nil,
-        placement: JourneyPlacement?, onSave: @escaping () -> Void
+        initialLocation: TrackLocation? = nil, placement: JourneyPlacement?,
+        onSave: @escaping () -> Void
     ) {
         self.journey = journey
         self.databasePath = databasePath
@@ -37,7 +40,8 @@ struct RouteMapLabelForm: View {
         self.onSave = onSave
         _title = State(initialValue: label?.title ?? "")
         _subtitle = State(initialValue: label?.subtitle ?? "")
-        _locationText = State(initialValue: label?.revealLocation.text ?? "")
+        _locationText = State(
+            initialValue: (label?.revealLocation ?? initialLocation)?.text ?? "")
         _location = State(initialValue: label?.location ?? .e)
         _distanceText = State(initialValue: label?.distance.map { String($0) } ?? "")
     }

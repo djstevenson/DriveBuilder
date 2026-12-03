@@ -25,9 +25,12 @@ struct AnnotationForm: View {
     @State private var isSaving = false
     @State private var saveError: String?
 
+    /// `initialLocation` fills in a new annotation's end location (the
+    /// timeline's playhead, say).
     init(
         journey: JourneySummary, databasePath: String, annotation: Annotation? = nil,
-        placement: JourneyPlacement?, onSave: @escaping () -> Void
+        initialLocation: TrackLocation? = nil, placement: JourneyPlacement?,
+        onSave: @escaping () -> Void
     ) {
         self.journey = journey
         self.databasePath = databasePath
@@ -36,7 +39,8 @@ struct AnnotationForm: View {
         self.onSave = onSave
         _video = State(initialValue: annotation?.video ?? "")
         _text = State(initialValue: annotation?.text ?? "")
-        _locationText = State(initialValue: annotation?.endLocation.text ?? "")
+        _locationText = State(
+            initialValue: (annotation?.endLocation ?? initialLocation)?.text ?? "")
     }
 
     /// The end location, pasted ("51.0712, -1.7983") or as displayed.

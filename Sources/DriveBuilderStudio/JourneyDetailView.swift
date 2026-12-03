@@ -221,7 +221,8 @@ struct JourneyDetailView: View {
         case .timeline:
             TimelineSection(
                 model: timeline, journey: journey, segments: segments, annotations: annotations,
-                routeMapLabels: routeMapLabels, placement: placement)
+                routeMapLabels: routeMapLabels, placement: placement,
+                reload: { await reload($0) })
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
         case .routeMapLabels:
@@ -241,8 +242,11 @@ struct JourneyDetailView: View {
     private func sheetContent(_ sheet: JourneySheet) -> some View {
         let path = model.databasePath
         switch sheet {
-        case .addAnnotation:
-            AnnotationForm(journey: journey, databasePath: path, placement: placement) {
+        case .addAnnotation(let location):
+            AnnotationForm(
+                journey: journey, databasePath: path, initialLocation: location,
+                placement: placement
+            ) {
                 Task { await reload(.annotations) }
             }
         case .editAnnotation(let annotation):
@@ -251,8 +255,11 @@ struct JourneyDetailView: View {
             ) {
                 Task { await reload(.annotations) }
             }
-        case .addRouteMapLabel:
-            RouteMapLabelForm(journey: journey, databasePath: path, placement: placement) {
+        case .addRouteMapLabel(let location):
+            RouteMapLabelForm(
+                journey: journey, databasePath: path, initialLocation: location,
+                placement: placement
+            ) {
                 Task { await reload(.routeMapLabels) }
             }
         case .editRouteMapLabel(let label):

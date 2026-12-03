@@ -12,7 +12,7 @@ struct RouteMapLabelsSection: View {
     var body: some View {
         SectionPage(title: "Route Map Labels") {
             Button("Add Label", systemImage: "plus") {
-                presenter.showSheet(.addRouteMapLabel)
+                presenter.showSheet(.addRouteMapLabel(at: nil))
             }
         } content: {
             List(sortedLabels) { label in

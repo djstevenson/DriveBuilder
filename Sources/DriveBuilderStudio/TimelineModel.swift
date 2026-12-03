@@ -31,6 +31,8 @@ final class TimelineModel {
     /// Nil until the preview's loaded and the lanes have been laid out.
     var viewport: TimelineViewport?
     var selection: TimelineItemID?
+    /// The item being dragged along its lane, if any.
+    private(set) var drag: Drag?
 
     /// What the preview was built from: reloads only when that changes.
     private var loadedKey: PreviewKey?
@@ -39,6 +41,35 @@ final class TimelineModel {
     private var pendingSeek: Double?
     private var isSeeking = false
     private var timeObserver: Any?
+    /// The latest key time a drag needs a landing worked out for, while
+    /// one is being worked out (as with seeks, only the latest waits).
+    private var pendingLanding: Double?
+    private var isLanding = false
+
+    /// An item being dragged along its lane.
+    struct Drag {
+        let id: TimelineItemID
+        /// The item's key time (see `TimelineLaneItem.keyTime`) before the
+        /// drag.
+        let originalKeyTime: Double
+        /// Where the pointer has the key time now.
+        var proposedKeyTime: Double
+        /// Where the item would land, worked out for `proposedKeyTime` or,
+        /// while that's under way, a recent one; nil until the first.
+        var landing: Landing?
+    }
+
+    /// Where a dragged item would land if dropped at `keyTime`: stored as
+    /// a location, it lands when the drive passes that (see
+    /// `JourneyPlacement.drop(atDriveSeconds:)`), or can't be dropped there.
+    struct Landing {
+        let keyTime: Double
+        let result: Result<JourneyPlacement.Drop, DropFailure>
+    }
+
+    struct DropFailure: Error {
+        let reason: String
+    }
 
     struct PreviewKey: Equatable {
         let journeyID: Int64
@@ -120,20 +151,21 @@ final class TimelineModel {
     func pause() {
         player.pause()
         isPlaying = false
-        // Lands the playhead on the frame actually showing.
-        playheadSeconds = player.currentTime().seconds.isFinite
-            ? player.currentTime().seconds : playheadSeconds
+        // Lands the playhead on the frame actually showing, unless a seek's
+        // still on its way to where the playhead already is.
+        let current = player.currentTime().seconds
+        if !isSeeking, current.isFinite { playheadSeconds = current }
     }
 
     /// Moves the playhead to `seconds` and shows that frame, exactly.
     /// Seeks coalesce: while one runs, only the latest request waits, so
     /// dragging the playhead stays with the pointer (phase 0 of the plan
     /// measured ~60 distinct frames a second like this).
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, reveal: Bool = true) {
         guard let preview else { return }
         let target = min(max(seconds, 0), preview.duration)
         playheadSeconds = target
-        revealPlayhead()
+        if reveal { revealPlayhead() }
         pendingSeek = target
         guard !isSeeking else { return }
         isSeeking = true
@@ -167,6 +199,75 @@ final class TimelineModel {
     func skip(seconds: Double) {
         pause()
         seek(to: playheadSeconds + seconds)
+    }
+
+    // MARK: - Dragging items
+
+    /// Follows a drag of `id`, whose key time was `originalKeyTime`, to
+    /// `keyTime`: the player shows that moment, and where the item would
+    /// land is worked out in the background.
+    func drag(
+        _ id: TimelineItemID, from originalKeyTime: Double, to keyTime: Double,
+        on placement: JourneyPlacement
+    ) {
+        guard let preview else { return }
+        let keyTime = min(max(keyTime, 0), preview.duration)
+        if drag?.id != id {
+            pause()
+            drag = Drag(id: id, originalKeyTime: originalKeyTime, proposedKeyTime: keyTime)
+        }
+        drag?.proposedKeyTime = keyTime
+        selection = id
+        // Not paging the lanes: they'd slide under the pointer.
+        seek(to: keyTime, reveal: false)
+        pendingLanding = keyTime
+        guard !isLanding else { return }
+        isLanding = true
+        Task {
+            while let keyTime = pendingLanding, drag != nil {
+                pendingLanding = nil
+                let landing = await Self.landing(at: keyTime, on: placement)
+                drag?.landing = landing
+            }
+            pendingLanding = nil
+            isLanding = false
+        }
+    }
+
+    /// Where the dragged item lands at the drag's final position, or why it
+    /// can't; nil if nothing's being dragged. The drag stays shown (as the
+    /// ghost) until `endDrag()`, so the item doesn't jump back while the
+    /// move is saved.
+    func dropLanding(on placement: JourneyPlacement) async -> Landing? {
+        guard let drag else { return nil }
+        let landing = await Self.landing(at: drag.proposedKeyTime, on: placement)
+        self.drag?.landing = landing
+        return landing
+    }
+
+    func endDrag() {
+        drag = nil
+        pendingLanding = nil
+    }
+
+    /// Off the main actor: placing scans the whole track, ~10 ms in a debug
+    /// build, too long to do on every pointer move.
+    @concurrent
+    private static func landing(at keyTime: Double, on placement: JourneyPlacement) async
+        -> Landing
+    {
+        let result: Result<JourneyPlacement.Drop, DropFailure> =
+            switch placement.drop(atDriveSeconds: keyTime) {
+            case .success(let drop): .success(drop)
+            case .failure(.ambiguous):
+                .failure(
+                    DropFailure(
+                        reason: "The drive passes here more than once, so it can\u{2019}t "
+                            + "be pinned down. Drop it a little further along."))
+            case .failure(let error): .failure(DropFailure(reason: error.description))
+            case nil: .failure(DropFailure(reason: "That\u{2019}s off the recorded track."))
+            }
+        return Landing(keyTime: keyTime, result: result)
     }
 
     // MARK: - Zoom

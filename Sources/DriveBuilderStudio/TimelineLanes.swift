@@ -19,6 +19,26 @@ struct TimelineLaneItem: Identifiable {
     let warning: String?
 
     var isPoint: Bool { start == end }
+
+    /// The item shifted so its key time is `keyTime`, for showing where a
+    /// drag would put it.
+    func moved(toKeyTime keyTime: Double) -> TimelineLaneItem {
+        let shift = keyTime - self.keyTime
+        return TimelineLaneItem(
+            id: id, title: title, detail: detail, start: start + shift, end: end + shift,
+            keyTime: keyTime, warning: warning)
+    }
+}
+
+/// What the lanes ask the Timeline section to do.
+struct TimelineActions {
+    var edit: (TimelineItemID) -> Void = { _ in }
+    var delete: (TimelineItemID) -> Void = { _ in }
+    var moveToPlayhead: (TimelineItemID) -> Void = { _ in }
+    /// The drag under way (see `TimelineModel.drag`) has been let go.
+    var drop: () -> Void = {}
+    /// Adds an item to the lane with this id, at the playhead.
+    var addAtPlayhead: (String) -> Void = { _ in }
 }
 
 /// A lane's items, and the ones it can't show because they can't be placed
@@ -33,6 +53,8 @@ struct TimelineLaneContent {
 struct TimelineLane: Identifiable {
     let id: String
     let title: String
+    /// What it holds, for menus: "Annotation".
+    let itemName: String
     let colour: Color
     let content: TimelineLaneContent
 }
@@ -40,12 +62,16 @@ struct TimelineLane: Identifiable {
 /// The timeline below the player: a ruler and a row per lane, each with its
 /// name alongside, and the playhead across them all. Click or drag the
 /// ruler to move the playhead; click a lane to move it there, or an item to
-/// select it; scroll sideways to move along the drive, and pinch (or
-/// ⌘-scroll) to zoom.
+/// select it, double-click to edit it, or drag it along; scroll sideways to
+/// move along the drive, and pinch (or ⌘-scroll) to zoom.
 struct TimelineLanes: View {
     @Bindable var model: TimelineModel
     let lanes: [TimelineLane]
     let segmentStarts: [Double]
+    /// For working out where a dragged item lands; nil while loading, which
+    /// leaves items where they are.
+    let placement: JourneyPlacement?
+    let actions: TimelineActions
 
     static let headerWidth = 180.0
     static let rulerHeight = 26.0
@@ -100,27 +126,32 @@ struct TimelineLanes: View {
     // MARK: - Ruler, lanes, and playhead
 
     private var tracks: some View {
-        ZStack(alignment: .topLeading) {
-            if let viewport = model.viewport {
-                VStack(spacing: 0) {
-                    ruler(viewport)
-                    ForEach(lanes) { lane in
-                        Divider()
-                        laneRow(lane, viewport: viewport)
+        // Measured by a GeometryReader, which is only ever the size it's
+        // offered: items placed by alignment guides would otherwise widen
+        // the lanes, re-zooming the viewport, moving the items, and so on.
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                if let viewport = model.viewport {
+                    VStack(spacing: 0) {
+                        ruler(viewport)
+                        ForEach(lanes) { lane in
+                            Divider()
+                            laneRow(lane, viewport: viewport)
+                        }
                     }
+                    playhead(viewport)
                 }
-                playhead(viewport)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .onChange(of: proxy.size.width, initial: true) { _, width in
+                model.layOut(width: width)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
         .background {
             ScrollEventCatcher { event in
                 handle(event)
             }
-        }
-        .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
-            model.layOut(width: width)
         }
     }
 
@@ -183,18 +214,84 @@ struct TimelineLanes: View {
                 model.selection = nil
                 model.seek(to: viewport.seconds(atX: location.x))
             }
-            ForEach(visible) { item in
-                TimelineItemView(
-                    item: item, colour: lane.colour, viewport: viewport,
-                    isSelected: model.selection == item.id
-                ) {
-                    model.selection = item.id
-                    model.seek(to: item.keyTime)
+            .contextMenu {
+                Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
+                    actions.addAtPlayhead(lane.id)
                 }
+                .disabled(placement == nil)
+            }
+            ForEach(visible) { item in
+                itemView(item, lane: lane, viewport: viewport)
+            }
+            if let ghost = ghost(in: lane) {
+                TimelineItemView(
+                    item: ghost.item, colour: lane.colour, viewport: viewport,
+                    style: ghost.isValid ? .ghost : .invalid)
+                    .allowsHitTesting(false)
             }
         }
-        .frame(height: Self.laneHeight)
+        .coordinateSpace(.named(laneSpace(lane)))
+        // A fixed size, whatever lies beyond the edges.
+        .frame(width: viewport.width, height: Self.laneHeight, alignment: .topLeading)
         .accessibilityIdentifier("timeline-lane-\(lane.id)")
+    }
+
+    private func laneSpace(_ lane: TimelineLane) -> String { "timeline-lane-\(lane.id)" }
+
+    private func itemView(
+        _ item: TimelineLaneItem, lane: TimelineLane, viewport: TimelineViewport
+    ) -> some View {
+        let isDragged = model.drag?.id == item.id
+        return TimelineItemView(
+            item: item, colour: lane.colour, viewport: viewport,
+            style: isDragged ? .dimmed : model.selection == item.id ? .selected : .normal
+        )
+        .onTapGesture {
+            model.selection = item.id
+            model.seek(to: item.keyTime)
+        }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded { actions.edit(item.id) })
+        .gesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
+                .onChanged { value in
+                    guard let placement, let viewport = model.viewport else { return }
+                    // Keeps the item where it was grabbed under the pointer.
+                    let grabbed = viewport.seconds(atX: value.startLocation.x) - item.keyTime
+                    model.drag(
+                        item.id, from: item.keyTime,
+                        to: viewport.seconds(atX: value.location.x) - grabbed, on: placement)
+                }
+                .onEnded { _ in actions.drop() }
+        )
+        .contextMenu {
+            Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
+            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id)
+            }
+            .disabled(placement == nil)
+            Divider()
+            Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
+                actions.delete(item.id)
+            }
+        }
+    }
+
+    /// Where the item being dragged in `lane` would land: valid, or in red
+    /// where it can't be dropped. Until the first landing's worked out, it
+    /// follows the pointer.
+    private func ghost(in lane: TimelineLane) -> (item: TimelineLaneItem, isValid: Bool)? {
+        guard let drag = model.drag,
+            let item = lane.content.placed.first(where: { $0.id == drag.id })
+        else { return nil }
+        switch drag.landing?.result {
+        case .success(let drop):
+            return (item.moved(toKeyTime: drop.placement.driveSeconds), true)
+        case .failure:
+            return (item.moved(toKeyTime: drag.landing?.keyTime ?? drag.proposedKeyTime), false)
+        case nil:
+            return (item.moved(toKeyTime: drag.proposedKeyTime), true)
+        }
     }
 
     private func playhead(_ viewport: TimelineViewport) -> some View {
@@ -240,24 +337,45 @@ struct TimelineLanes: View {
 
 /// One item on a lane: a bar for a span, a diamond with its title beside
 /// it for a point.
-private struct TimelineItemView: View {
+struct TimelineItemView: View {
+    enum Style {
+        case normal, selected
+        /// Being dragged: its old place, faintly.
+        case dimmed
+        /// Where a drag would land it, or (`invalid`) where it can't go.
+        case ghost, invalid
+    }
+
     let item: TimelineLaneItem
     let colour: Color
     let viewport: TimelineViewport
-    let isSelected: Bool
-    let select: () -> Void
+    let style: Style
+
+    private var isSelected: Bool { style == .selected }
 
     var body: some View {
         Group {
             if item.isPoint { point } else { span }
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: select)
+        .opacity(style == .dimmed ? 0.35 : 1)
         .help(item.warning.map { "\(item.detail)\n\u{26A0}\u{FE0E} \($0)" } ?? item.detail)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(identifier)
+        .positioned(at: origin)
+    }
+
+    /// Where the item's top-leading corner sits in the lane.
+    private var origin: CGPoint {
+        if item.isPoint {
+            CGPoint(
+                x: viewport.x(atSeconds: item.start) - 6.5,
+                y: (TimelineLanes.laneHeight - 13) / 2)
+        } else {
+            CGPoint(x: viewport.x(atSeconds: item.start), y: 6)
+        }
     }
 
     private var identifier: String {
@@ -267,7 +385,22 @@ private struct TimelineItemView: View {
         }
     }
 
-    private var tint: Color { item.warning == nil ? colour : .orange }
+    private var tint: Color {
+        switch style {
+        case .invalid: .red
+        case .ghost: colour
+        default: item.warning == nil ? colour : .orange
+        }
+    }
+
+    /// The outline: the accent colour when selected, dashed for a ghost.
+    private var outline: (colour: Color, style: StrokeStyle) {
+        switch style {
+        case .selected: (.accentColor, StrokeStyle(lineWidth: 2))
+        case .ghost, .invalid: (tint, StrokeStyle(lineWidth: 2, dash: [4, 3]))
+        default: (tint, StrokeStyle(lineWidth: 1))
+        }
+    }
 
     private var title: some View {
         HStack(spacing: 3) {
@@ -285,8 +418,8 @@ private struct TimelineItemView: View {
         let startX = viewport.x(atSeconds: item.start)
         let width = max(viewport.x(atSeconds: item.end) - startX, 6)
         return RoundedRectangle(cornerRadius: 4)
-            .fill(tint.opacity(0.3))
-            .strokeBorder(isSelected ? Color.accentColor : tint, lineWidth: isSelected ? 2 : 1)
+            .fill(tint.opacity(style == .ghost || style == .invalid ? 0.15 : 0.3))
+            .strokeBorder(outline.colour, style: outline.style)
             .overlay(alignment: .leading) {
                 if width > 30 {
                     title
@@ -294,20 +427,18 @@ private struct TimelineItemView: View {
                 }
             }
             .frame(width: width, height: TimelineLanes.laneHeight - 12)
-            .offset(x: startX, y: 6)
     }
 
     private var point: some View {
-        let x = viewport.x(atSeconds: item.start)
-        return HStack(spacing: 4) {
+        HStack(spacing: 4) {
             Rectangle()
                 .fill(tint)
                 .frame(width: 9, height: 9)
                 .rotationEffect(.degrees(45))
                 .overlay {
-                    if isSelected {
+                    if style != .normal, style != .dimmed {
                         Rectangle()
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .strokeBorder(outline.colour, style: outline.style)
                             .frame(width: 13, height: 13)
                             .rotationEffect(.degrees(45))
                     }
@@ -320,7 +451,16 @@ private struct TimelineItemView: View {
                     in: RoundedRectangle(cornerRadius: 3))
         }
         .fixedSize()
-        .offset(x: x - 6.5, y: (TimelineLanes.laneHeight - 13) / 2)
+    }
+}
+
+extension View {
+    /// Puts the view's top-leading corner at `origin` in a top-leading
+    /// ZStack, by alignment guides rather than an offset, so it's laid out -
+    /// and so clicked, dragged, and hovered - where it's drawn.
+    fileprivate func positioned(at origin: CGPoint) -> some View {
+        alignmentGuide(.leading) { _ in -origin.x }
+            .alignmentGuide(.top) { _ in -origin.y }
     }
 }
 
