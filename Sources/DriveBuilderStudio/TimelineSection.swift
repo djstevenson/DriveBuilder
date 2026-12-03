@@ -86,7 +86,10 @@ struct TimelineSection: View {
         TimelinePlayerView(player: model.player)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(minHeight: 200)
-            .background(.black)
+            // Kept to the player's own frame: by default a background
+            // extends into the safe areas, which includes under the
+            // floating sidebar, darkening its glass.
+            .background(.black, ignoresSafeAreaEdges: [])
             .overlay {
                 switch model.load {
                 case .idle, .loading:
