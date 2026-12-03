@@ -11,7 +11,7 @@ package struct DriveBuilder: AsyncParsableCommand {
             ProgressMap.self, ProgressMapZoomed.self,
             RouteMap.self, Annotations.self, Intro.self, Outro.self,
             Telemetry.self, RoadData.self, Final.self, FastFinal.self,
-            MigrateToLocations.self, MigrateToSegments.self,
+            MigrateToLocations.self, MigrateToSegments.self, ScrubBenchmark.self,
         ],
         defaultSubcommand: Dials.self)
 

@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: agreed, not started (captured 2026-12-03; decisions below).
+Status: phase 0 done (results below); phase 1 next.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -66,9 +66,11 @@ change, so decide it deliberately rather than by accident.
 1. **`JourneyLibrary.drivePreview(journeyID:) -> AVComposition`**
    - Front footage for each segment, trimmed by its start offset and length,
      joined end to end so the composition's time equals drive seconds.
-   - Reuses the segment logic in `FinalVideoComposer.SegmentFootage` and
-     `placeSegments`. Pull that out into a shared helper rather than copying
-     it.
+   - Built in phase 0 as `DrivePreview.swift`. It lays segments out from
+     `JourneyTimeline.spans`, the same source as every other drive-clock
+     conversion, rather than sharing `FinalVideoComposer.placeSegments`:
+     that function is mostly about the rear footage, dials.mov, and speed-up,
+     none of which the preview has.
 2. **Additions to `JourneyPlacement`:**
    - `location(atDriveSeconds:)`, a direct pass-through. (Today it's only
      reachable through the `.dials` clock.)
@@ -94,11 +96,10 @@ change, so decide it deliberately rather than by accident.
    - The `AVPlayer` and the current drive seconds (from a periodic time
      observer).
    - Zoom, selection, and drag state.
-   - Seeking:
-     - **During scrubs:** `seek(to:toleranceBefore:toleranceAfter:)` with a
-       loose tolerance, coalescing seeks so a new one only starts once the
-       last finishes. This keeps 4K HEVC scrubbing smooth.
-     - **On release:** an exact seek.
+   - Seeking: always exact (zero tolerance), coalesced so a new seek only
+     starts once the last has finished, with the latest target replacing
+     any pending one. Phase 0 showed exact seeks are fast enough to scrub
+     with, and show three times as many distinct frames as loose ones.
    - Frame stepping with `AVPlayerItem.step(byCount:)`.
 6. **Views:**
    - **`TimelineView`:** the player on top, then a transport bar, a ruler,
@@ -156,14 +157,48 @@ should mostly be new `TimelineItem` adapters.
 
 ## Risks
 
-- **Scrub performance on long HEVC footage.** If phase 0 is disappointing,
-  the fallback is a low-resolution proxy of the front footage, generated
-  once and stored in `output/`. Phase 0 exists to find this out early.
-- **The QLC video drive.** It slows down after heavy writes, so measure
-  phase 0 with the drive rested, or the numbers will mislead.
+- **Scrub performance on long HEVC footage.** Resolved by phase 0: no
+  proxy needed. One caveat: it was measured with nothing else using the
+  video drive, and a render running at the same time will compete for it.
 - **Annotation lengths depend on font metrics.** `AnnotationRenderer`
   measures the text with CoreText, so the bar lengths are exact. It does
   mean re-measuring when text changes, which is cheap.
+
+## Phase 0 results (2026-12-03)
+
+Measured with the hidden `DriveBuilder scrub-benchmark --journey <id>`
+command, which plays the drive preview through an `AVPlayer` and times each
+operation until its decoded frame is available (via
+`AVPlayerItemVideoOutput`), not just until the seek returns. The footage is
+the iPhone front camera: 4K HEVC with B-frames, about 30 Mbit/s, 29.997 fps
+average (slightly variable frame rate).
+
+| Test | Journey 3, A496 (3 segments, 62 min) median / p90 | Journey 6, A354 (1 segment, 79 min, cold cache) median / p90 |
+|---|---|---|
+| Ready to play | 173 ms | 188 ms |
+| Exact seek, anywhere | 24 / 34 ms | 27 / 42 ms |
+| Loose seek, anywhere | 10 / 12 ms | 11 / 13 ms |
+| Exact seek, within ±5 s | 20 / 34 ms | 22 / 30 ms |
+| Step +1 frame | 10 / 19 ms | 10 / 19 ms |
+| Step −1 frame | 15 / 33 ms | 15 / 33 ms |
+| Steps across a segment join | 11–24 / 24–42 ms | — |
+| Exact seeks either side of a join | 27–41 ms | — |
+| Scrub, exact seeks, coalesced | 63 distinct frames/s | 57 distinct frames/s |
+| Scrub, loose seeks | 19 distinct frames/s | 19 distinct frames/s |
+
+What this means for the design:
+
+- **No proxy.** The original footage scrubs at close to display rate on the
+  M1 Ultra.
+- **Exact seeks everywhere.** Loose seeks are quicker each, but they snap
+  to keyframes, so a drag shows only about 19 distinct frames a second
+  against about 60 for exact ones.
+- **Frame stepping uses `AVPlayerItem.step(byCount:)`.** The footage's
+  frame rate varies slightly, so frames don't sit on an exact 1/30 s grid;
+  stepping follows the real frames. Item times don't need frame snapping
+  anyway, as they're stored as locations.
+- **Segment joins need no special handling.** Seeks and steps across them
+  behave like anywhere else.
 
 ## Decisions
 
