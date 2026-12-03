@@ -88,9 +88,25 @@ private func smallConfig(labels: [RouteMapConfig.Label] = []) -> RouteMapConfig 
     // First animation frame shows at least the minimum two points.
     #expect(plan[10].pointCount == max(2, Int(100.0 / 20.0 + 0.5)))
     #expect(plan[10].videoTime == 0.1)
-    // The animation ends on the full track, and the outro holds it there.
-    #expect(plan[29].pointCount == 100)
-    #expect(plan[39] == RouteMapRenderer.FrameSpec(pointCount: 100, videoTime: 2))
+    // The animation ends on the full track, and the outro holds it there
+    // while the label clock keeps running.
+    #expect(plan[29] == RouteMapRenderer.FrameSpec(pointCount: 100, videoTime: 2))
+    #expect(plan[30] == RouteMapRenderer.FrameSpec(pointCount: 100, videoTime: 2.1))
+    #expect(plan[39] == RouteMapRenderer.FrameSpec(pointCount: 100, videoTime: 3))
+}
+
+@Test func labelAtTheEndOfTheTrackFinishesPoppingInDuringTheOutro() throws {
+    // Records span 40 s, so a label at 40 s is revealed on the animation's
+    // very last frame; the outro must still give it time to reach full size.
+    let label = RouteMapConfig.Label(
+        offset: 40, title: "A354", subtitle: "Portland", location: nil, distance: nil)
+    let renderer = RouteMapRenderer(
+        records: testRecords(count: 5),
+        tileRenderer: WhiteTileRenderer(),
+        config: smallConfig(labels: [label]))
+    let placed = try #require(renderer.placeLabels(on: try renderer.makeArtwork().trackPoints).first)
+    let lastVideoTime = try #require(renderer.framePlan.last?.videoTime)
+    #expect(lastVideoTime >= placed.revealTime + RouteMapRenderer.labelPopSeconds)
 }
 
 @Test func labelsRevealInCompressedTime() {

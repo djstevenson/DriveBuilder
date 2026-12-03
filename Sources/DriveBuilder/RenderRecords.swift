@@ -34,7 +34,7 @@ struct RenderRecord: Codable, Sendable {
 /// should mark existing movies out of date.
 struct RenderInputs {
     private static let versions = [
-        "intro": 1, "outro": 1, "dials": 3, "route_map": 3, "annotation": 1, "final": 3,
+        "intro": 1, "outro": 1, "dials": 3, "route_map": 4, "annotation": 1, "final": 3,
         "final_fast": 3,
     ]
 
