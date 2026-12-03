@@ -143,6 +143,12 @@ package struct JourneyPlacement: Sendable {
         return max(track.recordingEndSeconds ?? 0, last.driveStart)
     }
 
+    /// `driveSeconds` as read off final.mov; nil until its intro and route
+    /// map have been rendered.
+    package func finalSeconds(atDriveSeconds driveSeconds: Double) -> Double? {
+        timeline.seconds(driveSeconds, on: .final)
+    }
+
     /// Where the drive was `driveSeconds` in; nil outside the recording.
     package func location(atDriveSeconds driveSeconds: Double) -> TrackLocation? {
         track.location(atDriveSeconds: driveSeconds)

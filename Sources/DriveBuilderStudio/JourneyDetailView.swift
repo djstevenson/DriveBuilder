@@ -22,6 +22,7 @@ private struct PlacementLoadKey: Equatable {
 enum JourneySection: String, CaseIterable, Identifiable {
     case clips
     case sources
+    case timeline
     case annotations
     case routeMapLabels
     case chapters
@@ -34,6 +35,7 @@ enum JourneySection: String, CaseIterable, Identifiable {
         switch self {
         case .clips: "Clips"
         case .sources: "Sources"
+        case .timeline: "Timeline"
         case .annotations: "Annotations"
         case .routeMapLabels: "Route Map Labels"
         case .chapters: "Chapters"
@@ -46,6 +48,7 @@ enum JourneySection: String, CaseIterable, Identifiable {
         switch self {
         case .clips: "film.stack"
         case .sources: "video"
+        case .timeline: "timeline.selection"
         case .annotations: "text.bubble"
         case .routeMapLabels: "tag"
         case .chapters: "bookmark"
@@ -82,6 +85,9 @@ struct JourneyDetailView: View {
     /// joined (see `placementError`).
     @State private var placement: JourneyPlacement?
     @State private var placementError: String?
+    /// The Timeline section's player and playhead, kept while other
+    /// sections show.
+    @State private var timeline = TimelineModel()
     /// Each output's state, keyed by `RenderComponent.id`; re-read whenever
     /// an output or anything it's rendered from changes.
     @State private var renderStates: [String: RenderState] = [:]
@@ -212,6 +218,10 @@ struct JourneyDetailView: View {
             SourcesSection(
                 journey: journey, segments: segments, placementError: placementError,
                 reload: { await reload(.sources) })
+        case .timeline:
+            TimelineSection(
+                model: timeline, journey: journey, segments: segments, annotations: annotations,
+                routeMapLabels: routeMapLabels, placement: placement)
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
         case .routeMapLabels:
@@ -318,7 +328,7 @@ struct JourneyDetailView: View {
     /// that depend on them.
     private func reload(_ section: JourneySection) async {
         switch section {
-        case .clips: break
+        case .clips, .timeline: break
         case .sources: await loadSegments()
         case .annotations: await loadAnnotations()
         case .routeMapLabels: await loadRouteMapLabels()
@@ -338,6 +348,8 @@ struct JourneyDetailView: View {
         switch section {
         case .clips:
             return renderedBadge(RenderComponent.standardComponents)
+        case .timeline:
+            return nil
         case .sources:
             if placementError != nil { return Text("\u{26A0}\u{FE0E}") }
             return segments.count > 1 ? Text("\(segments.count)") : nil

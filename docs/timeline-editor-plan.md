@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0 and 1 done (notes below); phase 2 next.
+Status: phases 0–2 done (notes below); phase 3 next, once phase 2 has been tried in Studio.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -224,6 +224,34 @@ first draft:
   off the main thread.
 - **On the fixture journey,** drops made while moving land within 0.05 s
   of where they were made, and none lands later than it was made.
+
+## Phase 2 notes (2026-12-03)
+
+A Timeline section in the journey window (after Sources): the front-footage
+player, a transport bar, a ruler, and lanes for annotations and route-map
+labels, with a red playhead across them. In `TimelineModel.swift`,
+`TimelineSection.swift`, `TimelineLanes.swift`, and
+`TimelinePlayerView.swift`.
+
+- **The model lives with the window,** not the section, so switching to
+  another section and back keeps the playhead and zoom. Playback pauses on
+  leaving.
+- **Controls:** click or drag the ruler to scrub; click a lane to move the
+  playhead; click an item to select it and jump to its key time; space,
+  ←/→, and ⇧←/⇧→ to play and step; sideways scroll to move along the drive;
+  pinch, ⌘-scroll, or ⌘−/⌘0/⌘= to zoom.
+- **Scrolling and pinching** use an AppKit local event monitor limited to
+  the lanes' area, as SwiftUI has no scroll-wheel modifier on macOS.
+- **Timecode is always `h:mm:ss:ff`,** as `0:41:20` read as minutes rather
+  than seconds and frames.
+- **Warnings on annotation bars:** starting before the drive, finishing
+  after it, or overlapping another banner. Unplaceable items are listed in
+  a tooltip on the lane's name.
+- **Segment joins** show as purple markers on the ruler and faint lines
+  down the lanes.
+- **Checked by in-app snapshots,** as screen capture wasn't available. Those
+  can't show the video layer, so the picture itself still needs checking
+  in Studio.
 
 ## Decisions
 
