@@ -201,6 +201,24 @@ final class TimelineModel {
         seek(to: playheadSeconds + seconds)
     }
 
+    /// Selects the next item after the playhead (or, going back, the one
+    /// before it), of those whose key times are given, and moves the
+    /// playhead to it. An item already at the playhead (within half a
+    /// frame) is skipped, so repeated jumps step through them in turn.
+    func jump(forward: Bool, among items: [(id: TimelineItemID, keyTime: Double)]) {
+        let halfFrame = 0.5 / (preview?.framesPerSecond ?? 30)
+        let target =
+            forward
+            ? items.filter { $0.keyTime > playheadSeconds + halfFrame }
+                .min { $0.keyTime < $1.keyTime }
+            : items.filter { $0.keyTime < playheadSeconds - halfFrame }
+                .max { $0.keyTime < $1.keyTime }
+        guard let target else { return }
+        pause()
+        selection = target.id
+        seek(to: target.keyTime)
+    }
+
     // MARK: - Dragging items
 
     /// Follows a drag of `id`, whose key time was `originalKeyTime`, to

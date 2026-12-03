@@ -40,7 +40,7 @@ struct TimelineSection: View {
             VStack(spacing: 0) {
                 player
                 Divider()
-                TimelineTransportBar(model: model, placement: placement)
+                TimelineTransportBar(model: model, placement: placement, jump: jump(forward:))
                 Divider()
                 if let preview = model.preview {
                     TimelineLanes(
@@ -58,7 +58,9 @@ struct TimelineSection: View {
         }
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
             let direction = press.key == .leftArrow ? -1 : 1
-            if press.modifiers.contains(.shift) {
+            if press.modifiers.contains(.option) {
+                jump(forward: direction > 0)
+            } else if press.modifiers.contains(.shift) {
                 model.skip(seconds: Double(direction))
             } else {
                 model.step(frames: direction)
@@ -132,6 +134,12 @@ struct TimelineSection: View {
     }
 
     // MARK: - Lanes
+
+    /// Jumps to the next (or previous) item on any lane.
+    private func jump(forward: Bool) {
+        let items = lanes.flatMap(\.content.placed).map { (id: $0.id, keyTime: $0.keyTime) }
+        model.jump(forward: forward, among: items)
+    }
 
     private var lanes: [TimelineLane] {
         [
@@ -332,10 +340,16 @@ struct TimelineSection: View {
 private struct TimelineTransportBar: View {
     let model: TimelineModel
     let placement: JourneyPlacement?
+    /// Jumps to the next (true) or previous item.
+    let jump: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
             ControlGroup {
+                Button("Previous Item", systemImage: "backward.end") {
+                    jump(false)
+                }
+                .help("Previous annotation or label (\u{2325}\u{2190})")
                 Button("Back 1 Second", systemImage: "gobackward") {
                     model.skip(seconds: -1)
                 }
@@ -359,6 +373,10 @@ private struct TimelineTransportBar: View {
                     model.skip(seconds: 1)
                 }
                 .help("Forward one second (\u{21E7}\u{2192})")
+                Button("Next Item", systemImage: "forward.end") {
+                    jump(true)
+                }
+                .help("Next annotation or label (\u{2325}\u{2192})")
             }
             .labelStyle(.iconOnly)
             .fixedSize()
