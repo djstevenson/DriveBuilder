@@ -4,7 +4,8 @@ import SwiftUI
 /// The journey window's Timeline section: the drive's front footage in a
 /// player, with a lane each for annotations and route-map labels below,
 /// laid out on the drive's clock. Click to move the playhead or select an
-/// item, drag an item to move it, double-click (or ⏎) to edit it, ⌫ to
+/// item, double-click an empty part of a lane to add an item there, drag an
+/// item to move it, double-click (or ⏎) to edit it, ⌫ to
 /// delete it; scroll and pinch to move and zoom.
 struct TimelineSection: View {
     @Environment(StudioModel.self) private var studio

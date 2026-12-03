@@ -61,8 +61,9 @@ struct TimelineLane: Identifiable {
 
 /// The timeline below the player: a ruler and a row per lane, each with its
 /// name alongside, and the playhead across them all. Click or drag the
-/// ruler to move the playhead; click a lane to move it there, or an item to
-/// select it, double-click to edit it, or drag it along; scroll sideways to
+/// ruler to move the playhead; click a lane to move it there, double-click
+/// one to add an item there; click an item to select it, double-click to
+/// edit it, or drag it along; scroll sideways to
 /// move along the drive, and pinch (or ⌘-scroll) to zoom.
 struct TimelineLanes: View {
     @Bindable var model: TimelineModel
@@ -214,6 +215,16 @@ struct TimelineLanes: View {
                 model.selection = nil
                 model.seek(to: viewport.seconds(atX: location.x))
             }
+            // Alongside the single click rather than instead of it, so a
+            // click moves the playhead without waiting to see if another
+            // follows; by the second click, the playhead's already there.
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2).onEnded { value in
+                    guard placement != nil else { return }
+                    model.seek(to: viewport.seconds(atX: value.location.x))
+                    actions.addAtPlayhead(lane.id)
+                }
+            )
             .contextMenu {
                 Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
                     actions.addAtPlayhead(lane.id)

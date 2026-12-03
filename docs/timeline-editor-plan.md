@@ -269,8 +269,10 @@ Items can now be moved, added, edited, and deleted from the timeline.
   playhead, for frame-accurate placing after stepping with the arrow keys.
 - **Landings are worked out off the main actor and coalesced,** as phase 1
   recommended.
-- **Adding:** Add Annotation and Add Label buttons, and each lane's context
-  menu, open the usual sheet with the location at the playhead filled in.
+- **Adding:** Add Annotation and Add Label buttons, each lane's context
+  menu, and double-clicking an empty part of a lane (added after phase 4)
+  open the usual sheet with the location at the playhead filled in; a
+  double-click moves the playhead there first.
 - **Editing and deleting:** double-click an item or press ⏎ to edit it in
   the usual sheet; ⌫ or the context menu to delete it, with the usual
   confirmation.
