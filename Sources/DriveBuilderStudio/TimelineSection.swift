@@ -97,6 +97,9 @@ struct TimelineSection: View {
         .onAppear { isFocused = true }
         .onDisappear { model.pause() }
         .task(id: TimelineModel.PreviewKey(journeyID: journey.id, segments: segments)) {
+            await model.loadSpeedLimits(journeyID: journey.id, databasePath: studio.databasePath)
+        }
+        .task(id: TimelineModel.PreviewKey(journeyID: journey.id, segments: segments)) {
             await model.loadPreview(
                 journeyID: journey.id, segments: segments, databasePath: studio.databasePath)
         }
@@ -214,6 +217,15 @@ struct TimelineSection: View {
                 id: "camera-overrides", title: "Secondary Cameras",
                 itemName: "Camera Selection", colour: .indigo, content: cameraContent),
             TimelineLane(
+                id: "speed-limits", title: "Speed Limits", itemName: "Speed Limit Change",
+                colour: .red, content: speedLimitContent,
+                speedLimits: model.speedLimits.map { profile in
+                    SpeedLimitBackground(
+                        bands: profile.bands(
+                            duration: model.preview?.duration ?? placement?.driveDuration ?? 0),
+                        trace: model.speedTrace)
+                }),
+            TimelineLane(
                 id: "route-map-labels", title: "Route Map Labels", itemName: "Label",
                 colour: .teal,
                 content: routeMapLabelContent),
@@ -242,6 +254,9 @@ struct TimelineSection: View {
             if let cameraOverride = cameraOverrides.first(where: { $0.id == id }) {
                 presenter.showSheet(.editCameraOverride(cameraOverride))
             }
+        case .speedLimitChange:
+            // Edited from its context menu instead (phase 3).
+            break
         }
     }
 
@@ -259,6 +274,8 @@ struct TimelineSection: View {
             if let cameraOverride = cameraOverrides.first(where: { $0.id == id }) {
                 presenter.confirmDeletion(.cameraOverride(cameraOverride))
             }
+        case .speedLimitChange:
+            break
         }
     }
 
@@ -409,6 +426,8 @@ struct TimelineSection: View {
                         start: start, end: end, label: cameraOverride.label),
                     named: part == .whole ? "Move Camera Selection" : "Resize Camera Selection")
                 await editor.reload(.cameraOverrides)
+            case .speedLimitChange:
+                break
             }
         } catch {
             presenter.showFailure(
@@ -495,6 +514,38 @@ struct TimelineSection: View {
         return content
     }
 
+    /// Each speed-limit change as a point where it happens, over bands
+    /// showing the limit; changes cut out between segments are listed as
+    /// hidden, though they still set the limit the next segment starts at.
+    private var speedLimitContent: TimelineLaneContent {
+        guard let profile = model.speedLimits else { return TimelineLaneContent() }
+        var content = TimelineLaneContent()
+        for change in profile.changes {
+            let description =
+                "\(Self.limitText(change.previousLimit)) \u{2192} \(Self.limitText(change.limit))"
+            guard let seconds = change.driveSeconds else {
+                content.unplaceable.append(
+                    (
+                        description,
+                        "In a stretch cut out between segments; it still sets the limit the "
+                            + "next segment starts at"
+                    ))
+                continue
+            }
+            content.placed.append(
+                TimelineLaneItem(
+                    id: .speedLimitChange(change.id), title: "",
+                    detail: "Speed limit \(description)", start: seconds, end: seconds,
+                    keyTime: seconds, warning: nil))
+        }
+        return content
+    }
+
+    /// "30 mph", or "no limit known".
+    static func limitText(_ limit: Int?) -> String {
+        limit.map { "\($0) mph" } ?? "no limit known"
+    }
+
     /// Each route-map label as a point where the drive reaches it.
     private var routeMapLabelContent: TimelineLaneContent {
         guard let placement else { return TimelineLaneContent() }
@@ -577,6 +628,15 @@ private struct TimelineTransportBar: View {
                 Text("\(timecode(finalSeconds)) in final.mov")
                     .font(.appCaption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+            if let speedLimits = model.speedLimits {
+                Text(
+                    "Limit \(TimelineSection.limitText(speedLimits.limit(atDriveSeconds: model.playheadSeconds)))"
+                )
+                .font(.appCaption)
+                .foregroundStyle(.secondary)
+                .help("The speed limit at the playhead, as the speedo will show it")
+                .accessibilityIdentifier("timeline-speed-limit")
             }
             Spacer()
             if let drag = model.drag {

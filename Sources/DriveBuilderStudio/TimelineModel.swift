@@ -7,6 +7,8 @@ enum TimelineItemID: Hashable {
     case annotation(Int64)
     case routeMapLabel(Int64)
     case cameraOverride(Int64)
+    /// A speed-limit change, by the telemetry row the new limit starts at.
+    case speedLimitChange(Int64)
 }
 
 /// Which part of an item a drag moves: the whole of it, or just the start
@@ -32,6 +34,10 @@ final class TimelineModel {
     private(set) var load = Load.idle
     /// Thumbnails of the preview's footage, for the footage row.
     let filmstrip = Filmstrip()
+    /// The journey's speed limits as its telemetry records them, and the
+    /// speed trace drawn behind them; nil until loaded.
+    private(set) var speedLimits: SpeedLimitProfile?
+    private(set) var speedTrace: [(driveSeconds: Double, mph: Double)] = []
     let player = AVPlayer()
     /// Drive seconds at the playhead. Follows a seek at once, rather than
     /// when the player catches up, so the playhead tracks the pointer.
@@ -134,6 +140,17 @@ final class TimelineModel {
             player.replaceCurrentItem(with: nil)
             load = .failed(String(describing: error))
         }
+    }
+
+    /// Re-reads the journey's speed limits: on opening, and after each edit
+    /// (in Studio or, between reloads, by hand).
+    func loadSpeedLimits(journeyID: Int64, databasePath: String) async {
+        guard
+            let profile = try? await JourneyLibrary(databasePath: databasePath)
+                .speedLimitProfile(journeyID: journeyID)
+        else { return }
+        speedLimits = profile
+        speedTrace = profile.speedTrace()
     }
 
     /// Sets up the viewport for the lanes' width once known, and follows it

@@ -88,6 +88,87 @@ struct TimelineLane: Identifiable {
     let itemName: String
     let colour: Color
     let content: TimelineLaneContent
+    /// For the speed-limit lane: the limits and the car's speed, drawn
+    /// behind its change points.
+    var speedLimits: SpeedLimitBackground?
+}
+
+/// What the speed-limit lane draws behind its change points: a band per
+/// stretch of one limit, labelled and coloured by it, with a line at the
+/// limit and the car's speed traced across, on one mph scale.
+struct SpeedLimitBackground {
+    let bands: [SpeedLimitProfile.Band]
+    /// In drive order.
+    let trace: [(driveSeconds: Double, mph: Double)]
+
+    /// The top of the lane's mph scale: above the national limit, with room
+    /// for the trace to show going over it.
+    static let topMPH = 80.0
+
+    /// A limit's band colour: hotter for slower limits, grey where none's
+    /// known.
+    static func colour(for limit: Int?) -> Color {
+        switch limit {
+        case 20: .red
+        case 30: .orange
+        case 40: .yellow
+        case 50: .green
+        case 60: .teal
+        case 70: .blue
+        default: .gray
+        }
+    }
+
+    func draw(in context: GraphicsContext, size: CGSize, viewport: TimelineViewport) {
+        func y(_ mph: Double) -> Double {
+            size.height - min(mph / Self.topMPH, 1) * (size.height - 2) - 1
+        }
+        for band in bands where band.end >= viewport.start && band.start <= viewport.end {
+            let left = viewport.x(atSeconds: band.start)
+            let right = viewport.x(atSeconds: band.end)
+            let colour = Self.colour(for: band.limit)
+            context.fill(
+                Path(CGRect(x: left, y: 0, width: right - left, height: size.height)),
+                with: .color(colour.opacity(0.18)))
+            if let limit = band.limit {
+                context.fill(
+                    Path(CGRect(x: left, y: y(Double(limit)) - 0.5, width: right - left, height: 1)),
+                    with: .color(colour.opacity(0.8)))
+            }
+            // Labelled at its start, kept in view while it runs on.
+            if right - max(left, 0) > 26 {
+                context.draw(
+                    Text(band.limit.map { "\($0)" } ?? "?")
+                        .font(.appCaption.bold()).foregroundStyle(.secondary),
+                    at: CGPoint(x: max(left, 0) + 4, y: 2), anchor: .topLeading)
+            }
+        }
+        // The speed, as a line through the samples in view.
+        let first = trace.partitioningIndex { $0.driveSeconds >= viewport.start }
+        let last = trace.partitioningIndex { $0.driveSeconds > viewport.end }
+        let visible = trace[max(first - 1, 0)..<min(last + 1, trace.count)]
+        guard visible.count > 1 else { return }
+        var line = Path()
+        for (index, sample) in visible.enumerated() {
+            let point = CGPoint(x: viewport.x(atSeconds: sample.driveSeconds), y: y(sample.mph))
+            if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
+        }
+        context.stroke(line, with: .color(.primary.opacity(0.45)), lineWidth: 1)
+    }
+}
+
+extension RandomAccessCollection where Index == Int {
+    /// The first index whose element satisfies `predicate`, which must be
+    /// false then true along the collection; `endIndex` if none does.
+    fileprivate func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
+        var low = startIndex
+        var high = endIndex
+        while low < high {
+            let middle = (low + high) / 2
+            if predicate(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
 }
 
 /// The timeline below the player: a ruler and a row per lane, each with its
@@ -302,8 +383,9 @@ struct TimelineLanes: View {
         let visible = lane.content.placed.filter {
             $0.end >= viewport.start - margin && $0.start <= viewport.end + margin
         }
-        return ZStack(alignment: .topLeading) {
+        return LaneLayout {
             Canvas { context, size in
+                lane.speedLimits?.draw(in: context, size: size, viewport: viewport)
                 // Segment joins, faintly, down every lane.
                 for start in segmentStarts.dropFirst() {
                     let x = viewport.x(atSeconds: start)
@@ -333,6 +415,7 @@ struct TimelineLanes: View {
                 }
                 .disabled(placement == nil)
             }
+            .layoutValue(key: LaneLayout.FillsLane.self, value: true)
             ForEach(visible) { item in
                 itemView(item, lane: lane, viewport: viewport)
             }
@@ -341,11 +424,11 @@ struct TimelineLanes: View {
                     item: ghost.item, colour: lane.colour, viewport: viewport,
                     style: ghost.isValid ? .ghost : .invalid)
                     .allowsHitTesting(false)
+                    .positioned(at: TimelineItemView.origin(of: ghost.item, in: viewport))
             }
         }
         .coordinateSpace(.named(laneSpace(lane)))
-        // A fixed size, whatever lies beyond the edges.
-        .frame(width: viewport.width, height: Self.laneHeight, alignment: .topLeading)
+        .frame(width: viewport.width, height: Self.laneHeight)
         .accessibilityIdentifier("timeline-lane-\(lane.id)")
     }
 
@@ -397,6 +480,7 @@ struct TimelineLanes: View {
                 actions.delete(item.id)
             }
         }
+        .positioned(at: TimelineItemView.origin(of: item, in: viewport))
     }
 
     /// A strip at one end of a window, for dragging just that end.
@@ -521,11 +605,11 @@ struct TimelineItemView: View {
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(identifier)
-        .positioned(at: origin)
     }
 
-    /// Where the item's top-leading corner sits in the lane.
-    private var origin: CGPoint {
+    /// Where `item`'s top-leading corner sits in its lane, for
+    /// `positioned(at:)`, applied by the lane outside its gestures.
+    static func origin(of item: TimelineLaneItem, in viewport: TimelineViewport) -> CGPoint {
         if item.isPoint {
             CGPoint(
                 x: viewport.x(atSeconds: item.start) - 6.5,
@@ -540,6 +624,7 @@ struct TimelineItemView: View {
         case .annotation(let id): "timeline-item-annotation-\(id)"
         case .routeMapLabel(let id): "timeline-item-route-map-label-\(id)"
         case .cameraOverride(let id): "timeline-item-camera-override-\(id)"
+        case .speedLimitChange(let id): "timeline-item-speed-limit-change-\(id)"
         }
     }
 
@@ -613,12 +698,47 @@ struct TimelineItemView: View {
 }
 
 extension View {
-    /// Puts the view's top-leading corner at `origin` in a top-leading
-    /// ZStack, by alignment guides rather than an offset, so it's laid out -
-    /// and so clicked, dragged, and hovered - where it's drawn.
+    /// Puts the view's top-leading corner at `origin` in a `LaneLayout`.
     fileprivate func positioned(at origin: CGPoint) -> some View {
-        alignmentGuide(.leading) { _ in -origin.x }
-            .alignmentGuide(.top) { _ in -origin.y }
+        layoutValue(key: LaneLayout.Origin.self, value: origin)
+    }
+}
+
+/// A lane's contents: each item placed with its top-leading corner at its
+/// own `Origin`, at its own size, and the background (`FillsLane`) across
+/// the whole lane. The lane is always exactly the size it's offered.
+///
+/// Items are laid out, not offset, so they're clicked, dragged, and hovered
+/// where they're drawn. A ZStack placed by alignment guides did that too,
+/// but sized itself to enclose items running off the leading edge, which
+/// then slid every item in the lane along by however far that one ran off.
+private struct LaneLayout: Layout {
+    struct Origin: LayoutValueKey {
+        static let defaultValue = CGPoint.zero
+    }
+
+    struct FillsLane: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize
+    {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        for subview in subviews {
+            if subview[FillsLane.self] {
+                subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            } else {
+                let origin = subview[Origin.self]
+                subview.place(
+                    at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                    anchor: .topLeading, proposal: .unspecified)
+            }
+        }
     }
 }
 
