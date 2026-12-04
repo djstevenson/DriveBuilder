@@ -23,6 +23,11 @@ struct RenderRecord: Codable, Sendable {
     var fingerprint: String
     var preview: Bool
     var renderedAt: Date
+    /// For the dials, a fingerprint of the speed limits rendered (see
+    /// `RenderInputs.speedLimitsFingerprint`). Kept apart from `fingerprint`
+    /// so dials rendered before it existed - with no record of their limits
+    /// - aren't all marked out of date at once: nil counts as matching.
+    var speedLimits: String?
 }
 
 /// Fingerprints a journey's outputs from exactly what each render reads,
@@ -50,6 +55,9 @@ struct RenderInputs {
     let routeMapLabels: [RouteMapLabel]
     let cameraOverrides: [CameraOverride]
     let chapters: [Chapter]
+    /// Where the speed limit changes, for the dials (see
+    /// `TelemetryStore.speedLimitChanges(journeyID:)`).
+    let speedLimitChanges: [String]
     let outputDirectory: URL
 
     init(store: TelemetryStore, journey: JourneySummary) throws {
@@ -59,6 +67,7 @@ struct RenderInputs {
         routeMapLabels = try store.routeMapLabels(journeyID: journey.id)
         cameraOverrides = try store.cameraOverrides(journeyID: journey.id)
         chapters = try store.chapters(journeyID: journey.id)
+        speedLimitChanges = try store.speedLimitChanges(journeyID: journey.id)
         outputDirectory = URL(filePath: journey.directory).appending(path: "output")
     }
 
@@ -96,6 +105,13 @@ struct RenderInputs {
                 + [DriveBuilder.Annotations.normalizedText(annotation.text)]
         }
         let digest = SHA256.hash(data: Data(parts.joined(separator: "\u{1F}").utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The speed limits the dials would draw: their extent alone (in
+    /// `telemetry`) doesn't change when they're edited.
+    var speedLimitsFingerprint: String {
+        let digest = SHA256.hash(data: Data(speedLimitChanges.joined(separator: "\u{1F}").utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
@@ -161,7 +177,9 @@ struct RenderInputs {
     func record(_ file: String, preview: Bool) throws {
         guard let fingerprint = fingerprint(for: file) else { return }
         var records = loadRecords()
-        records[file] = RenderRecord(fingerprint: fingerprint, preview: preview, renderedAt: Date())
+        records[file] = RenderRecord(
+            fingerprint: fingerprint, preview: preview, renderedAt: Date(),
+            speedLimits: file == "dials.mov" ? speedLimitsFingerprint : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -207,7 +225,11 @@ struct RenderInputs {
             return newerClip ? .changed : .upToDate
         }
         if record.preview { return .preview }
-        return record.fingerprint == fingerprint(for: file) ? .upToDate : .changed
+        guard record.fingerprint == fingerprint(for: file) else { return .changed }
+        if let speedLimits = record.speedLimits, speedLimits != speedLimitsFingerprint {
+            return .changed
+        }
+        return .upToDate
     }
 }
 

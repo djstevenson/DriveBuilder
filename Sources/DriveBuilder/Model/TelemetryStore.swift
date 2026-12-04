@@ -10,6 +10,9 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
     case duplicateAnnotation(video: String)
     /// Restoring a deleted row under its old id found the id taken.
     case rowExists(table: String, id: Int64)
+    /// A speed-limit edit's rows no longer all have the limit it expected
+    /// (they've been edited since, in Studio or by hand), so it wasn't made.
+    case speedLimitsChanged
     case duplicateJourney(source: String)
     case telemetryAlreadyStored(journeyID: Int64)
 
@@ -29,6 +32,8 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
             "An annotation named \"\(video)\" already exists for this journey"
         case .rowExists(let table, let id):
             "Row \(id) of \(table) is already in use, so the deleted row can't be put back"
+        case .speedLimitsChanged:
+            "The speed limits there have changed since, so the edit wasn't made"
         case .duplicateJourney(let source):
             "A journey with source directory \"\(source)\" already exists"
         case .telemetryAlreadyStored(let journeyID):
