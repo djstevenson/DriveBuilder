@@ -187,6 +187,21 @@ struct RenderInputs {
             to: outputDirectory.appending(path: Self.recordsFile), options: .atomic)
     }
 
+    /// Notes that the journey's speed limits have been edited, for dials
+    /// recorded before render records noted the limits drawn: with nothing
+    /// to compare, they'd otherwise count as up to date despite the edit.
+    func noteSpeedLimitsEdited() throws {
+        var records = loadRecords()
+        guard var dials = records["dials.mov"], dials.speedLimits == nil else { return }
+        dials.speedLimits = "edited since rendered"
+        records["dials.mov"] = dials
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(records).write(
+            to: outputDirectory.appending(path: Self.recordsFile), options: .atomic)
+    }
+
     // MARK: - States
 
     /// Every output's state, keyed by file name.

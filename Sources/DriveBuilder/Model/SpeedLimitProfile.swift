@@ -322,9 +322,15 @@ extension JourneyLibrary {
     }
 
     /// Makes `edit`, or throws `TelemetryStoreError.speedLimitsChanged`
-    /// (changing nothing) if its rows have been edited since.
+    /// (changing nothing) if its rows have been edited since. Marks the
+    /// journey's dials out of date even if they were rendered before
+    /// render records noted the limits drawn.
     @concurrent
     package func apply(_ edit: SpeedLimitEdit) async throws {
-        try TelemetryStore(path: databasePath).apply(edit)
+        let store = TelemetryStore(path: databasePath)
+        try store.apply(edit)
+        if let journey = try store.journeySummary(journeyID: edit.journeyID) {
+            try RenderInputs(store: store, journey: journey).noteSpeedLimitsEdited()
+        }
     }
 }
