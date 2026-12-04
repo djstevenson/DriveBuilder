@@ -14,7 +14,7 @@ struct CameraOverridesSection: View {
     var body: some View {
         SectionPage(title: "Secondary Camera Selection") {
             Button("Add Camera Selection", systemImage: "plus") {
-                presenter.showSheet(.addCameraOverride)
+                presenter.showSheet(.addCameraOverride(start: nil, end: nil))
             }
         } content: {
             List(sortedOverrides) { cameraOverride in

@@ -129,6 +129,69 @@ package struct JourneyPlacement: Sendable {
         return text.isEmpty ? nil : AnnotationRenderer(text: text).durationSeconds
     }
 
+    // MARK: - Camera windows
+
+    /// Why a camera-slot window can't be rendered (see `FinalVideoComposer`,
+    /// which refuses these).
+    package enum CameraWindowProblem: Equatable, Sendable {
+        /// No segment has that side camera.
+        case noSuchCamera
+        /// It runs across the join after segment `segment` (from 0).
+        case crossesJoin(segment: Int)
+        /// Segment `segment` (from 0), where it opens, has no such camera.
+        case segmentLacksCamera(segment: Int)
+        /// It closes at or before where it opens.
+        case endsBeforeStart
+        /// Shorter than `CameraOverride.minimumDuration`.
+        case tooShort
+        /// It overlaps the window at `index` in the others given.
+        case overlaps(index: Int)
+    }
+
+    /// Why a window for `camera` from `start` to `end` drive seconds can't
+    /// be rendered, alongside the journey's `others` (in drive seconds),
+    /// or nil if it can. Checked in the order a fix is most useful.
+    package func cameraWindowProblem(
+        camera: CameraOverride.Camera, from start: Double, to end: Double,
+        others: [ClosedRange<Double>]
+    ) -> CameraWindowProblem? {
+        guard hasCamera(camera) else { return .noSuchCamera }
+        let sideClock = Self.clock(of: camera)
+        // A window ending exactly at a join belongs to the segment before.
+        let segment = segmentIndex(atDriveSeconds: start)
+        if end > start, segmentIndex(atDriveSeconds: end - 0.001) != segment {
+            return .crossesJoin(segment: segment)
+        }
+        if let sideClock, !self.segment(segment, has: sideClock) {
+            return .segmentLacksCamera(segment: segment)
+        }
+        if end <= start {
+            return .endsBeforeStart
+        }
+        if end - start < CameraOverride.minimumDuration {
+            return .tooShort
+        }
+        if let index = others.firstIndex(where: { start < $0.upperBound && $0.lowerBound < end }) {
+            return .overlaps(index: index)
+        }
+        return nil
+    }
+
+    /// Whether any segment has `camera`: the rear always, a side camera
+    /// only where a segment has its offset.
+    package func hasCamera(_ camera: CameraOverride.Camera) -> Bool {
+        Self.clock(of: camera).map(clocks.contains) ?? true
+    }
+
+    /// A side camera's clock; nil for the rear, which every segment has.
+    private static func clock(of camera: CameraOverride.Camera) -> Clock? {
+        switch camera {
+        case .rear: nil
+        case .left: .left
+        case .right: .right
+        }
+    }
+
     // MARK: - The drive, for a timeline
 
     /// Drive seconds at which each segment starts, in playback order; the

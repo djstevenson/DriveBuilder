@@ -552,3 +552,33 @@ private func fixtureStore() throws -> (store: TelemetryStore, directory: URL) {
         return true
     }
 }
+
+@Test func aDeletedCameraOverrideGoesBackUnderItsOldID() throws {
+    let (store, directory) = try fixtureStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let id = try store.insertCameraOverride(
+        journeyID: 1, camera: .left, start: bournemouth, end: ringwood, label: "Looking left")
+    try store.deleteCameraOverride(id: id)
+    #expect(try store.cameraOverrides(journeyID: 1).isEmpty)
+
+    try store.insertCameraOverride(
+        journeyID: 1, camera: .left, start: bournemouth, end: ringwood, label: "Looking left",
+        id: id)
+    #expect(
+        try store.cameraOverrides(journeyID: 1) == [
+            CameraOverride(
+                id: id, journeyID: 1, camera: .left, startLocation: bournemouth,
+                endLocation: ringwood, label: "Looking left")
+        ])
+
+    #expect {
+        try store.insertCameraOverride(
+            journeyID: 1, camera: .rear, start: ringwood, end: salisbury, label: nil, id: id)
+    } throws: { error in
+        guard case TelemetryStoreError.rowExists("camera_overrides", id) = error else {
+            return false
+        }
+        return true
+    }
+}

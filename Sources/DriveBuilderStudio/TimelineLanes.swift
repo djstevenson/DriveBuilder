@@ -17,16 +17,46 @@ struct TimelineLaneItem: Identifiable {
     let keyTime: Double
     /// Why it won't come out as intended in the final video, if it won't.
     let warning: String?
+    /// Whether both its ends are stored locations, each of which can be
+    /// dragged on its own (a camera window), rather than one location the
+    /// whole item hangs off (an annotation's end, a label's reveal).
+    var isWindow = false
 
     var isPoint: Bool { start == end }
 
-    /// The item shifted so its key time is `keyTime`, for showing where a
-    /// drag would put it.
-    func moved(toKeyTime keyTime: Double) -> TimelineLaneItem {
-        let shift = keyTime - self.keyTime
+    /// The drive times of the stored locations a drag of `part` moves.
+    func anchors(for part: TimelineDragPart) -> [Double] {
+        guard isWindow else { return [keyTime] }
+        return switch part {
+        case .whole: [start, end]
+        case .start: [start]
+        case .end: [end]
+        }
+    }
+
+    /// The item after a drag of `part` puts its moved locations (see
+    /// `anchors(for:)`) at `times`, for showing where it would land.
+    func dragged(_ part: TimelineDragPart, to times: [Double]) -> TimelineLaneItem {
+        var start = start
+        var end = end
+        var keyTime = keyTime
+        if isWindow {
+            switch part {
+            case .whole:
+                (start, end) = (times[0], times[1])
+            case .start:
+                start = times[0]
+            case .end:
+                end = times[0]
+            }
+            keyTime = start
+        } else {
+            let shift = times[0] - keyTime
+            (start, end, keyTime) = (start + shift, end + shift, times[0])
+        }
         return TimelineLaneItem(
-            id: id, title: title, detail: detail, start: start + shift, end: end + shift,
-            keyTime: keyTime, warning: warning)
+            id: id, title: title, detail: detail, start: min(start, end), end: max(start, end),
+            keyTime: keyTime, warning: warning, isWindow: isWindow)
     }
 }
 
@@ -34,7 +64,8 @@ struct TimelineLaneItem: Identifiable {
 struct TimelineActions {
     var edit: (TimelineItemID) -> Void = { _ in }
     var delete: (TimelineItemID) -> Void = { _ in }
-    var moveToPlayhead: (TimelineItemID) -> Void = { _ in }
+    /// Moves the item (or, for a window, the given end) to the playhead.
+    var moveToPlayhead: (TimelineItemID, TimelineDragPart) -> Void = { _, _ in }
     /// The drag under way (see `TimelineModel.drag`) has been let go.
     var drop: () -> Void = {}
     /// Adds an item to the lane with this id, at the playhead.
@@ -73,6 +104,9 @@ struct TimelineLanes: View {
     /// leaves items where they are.
     let placement: JourneyPlacement?
     let actions: TimelineActions
+    /// Why the drag under way would break its lane's rules where it's
+    /// landing (a camera window overlapping another, say), if it would.
+    let dragProblem: String?
 
     static let headerWidth = 180.0
     static let rulerHeight = 26.0
@@ -331,24 +365,33 @@ struct TimelineLanes: View {
         }
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { actions.edit(item.id) })
-        .gesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
-                .onChanged { value in
-                    guard let placement, let viewport = model.viewport else { return }
-                    // Keeps the item where it was grabbed under the pointer.
-                    let grabbed = viewport.seconds(atX: value.startLocation.x) - item.keyTime
-                    model.drag(
-                        item.id, from: item.keyTime,
-                        to: viewport.seconds(atX: value.location.x) - grabbed, on: placement)
+        .gesture(dragGesture(item, part: .whole, lane: lane))
+        .overlay {
+            if item.isWindow, !item.isPoint {
+                HStack(spacing: 0) {
+                    resizeHandle(item, part: .start, lane: lane)
+                    Spacer(minLength: 0)
+                    resizeHandle(item, part: .end, lane: lane)
                 }
-                .onEnded { _ in actions.drop() }
-        )
+            }
+        }
         .contextMenu {
             Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
-            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
-                actions.moveToPlayhead(item.id)
+            if item.isWindow {
+                Button("Start at Playhead", systemImage: "arrow.right.to.line") {
+                    actions.moveToPlayhead(item.id, .start)
+                }
+                .disabled(placement == nil)
+                Button("End at Playhead", systemImage: "arrow.left.to.line") {
+                    actions.moveToPlayhead(item.id, .end)
+                }
+                .disabled(placement == nil)
+            } else {
+                Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                    actions.moveToPlayhead(item.id, .whole)
+                }
+                .disabled(placement == nil)
             }
-            .disabled(placement == nil)
             Divider()
             Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
                 actions.delete(item.id)
@@ -356,20 +399,55 @@ struct TimelineLanes: View {
         }
     }
 
+    /// A strip at one end of a window, for dragging just that end.
+    private func resizeHandle(
+        _ item: TimelineLaneItem, part: TimelineDragPart, lane: TimelineLane
+    ) -> some View {
+        Color.clear
+            .frame(width: 7)
+            .contentShape(Rectangle())
+            .pointerStyle(.frameResize(position: part == .start ? .leading : .trailing))
+            .gesture(dragGesture(item, part: part, lane: lane))
+            .help(part == .start ? "Drag to move the start" : "Drag to move the end")
+    }
+
+    /// Drags `part` of `item` along its lane, by however far the pointer
+    /// has moved since the drag began.
+    private func dragGesture(
+        _ item: TimelineLaneItem, part: TimelineDragPart, lane: TimelineLane
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
+            .onChanged { value in
+                guard let placement, let viewport = model.viewport else { return }
+                let shift =
+                    viewport.seconds(atX: value.location.x)
+                    - viewport.seconds(atX: value.startLocation.x)
+                model.drag(
+                    item.id, part: part, from: item.anchors(for: part), by: shift,
+                    on: placement)
+            }
+            .onEnded { _ in actions.drop() }
+    }
+
     /// Where the item being dragged in `lane` would land: valid, or in red
-    /// where it can't be dropped. Until the first landing's worked out, it
-    /// follows the pointer.
+    /// where it can't be dropped (off the track, ambiguous, or breaking the
+    /// lane's rules - see `dragProblem`). Until the first landing's worked
+    /// out, it follows the pointer.
     private func ghost(in lane: TimelineLane) -> (item: TimelineLaneItem, isValid: Bool)? {
         guard let drag = model.drag,
             let item = lane.content.placed.first(where: { $0.id == drag.id })
         else { return nil }
         switch drag.landing?.result {
-        case .success(let drop):
-            return (item.moved(toKeyTime: drop.placement.driveSeconds), true)
+        case .success(let drops):
+            return (
+                item.dragged(drag.part, to: drops.map(\.placement.driveSeconds)),
+                dragProblem == nil
+            )
         case .failure:
-            return (item.moved(toKeyTime: drag.landing?.keyTime ?? drag.proposedKeyTime), false)
+            let shift = drag.landing?.shift ?? drag.shift
+            return (item.dragged(drag.part, to: drag.originals.map { $0 + shift }), false)
         case nil:
-            return (item.moved(toKeyTime: drag.proposedKeyTime), true)
+            return (item.dragged(drag.part, to: drag.originals.map { $0 + drag.shift }), true)
         }
     }
 
@@ -461,6 +539,7 @@ struct TimelineItemView: View {
         switch item.id {
         case .annotation(let id): "timeline-item-annotation-\(id)"
         case .routeMapLabel(let id): "timeline-item-route-map-label-\(id)"
+        case .cameraOverride(let id): "timeline-item-camera-override-\(id)"
         }
     }
 

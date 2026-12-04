@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0–5 done (notes below); next is lanes for camera overrides and chapters, if wanted.
+Status: phases 0–5 done, plus a camera lane (notes below); a chapters lane is the remaining idea.
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -333,6 +333,35 @@ changes to annotations and route-map labels, in `JourneyEditor.swift`.
 - **No sign preview:** route-map signs appear on the animated route map,
   not over the drive footage, so drawing them over the video would show
   something the final video never does.
+
+## Camera lane notes (2026-12-04)
+
+A Secondary Cameras lane between Annotations and Route Map Labels shows each
+camera window as a span from where the drive reaches its start to where it
+reaches its end.
+
+- **Shared rules:** `JourneyPlacement.cameraWindowProblem` (tested) now
+  holds the checks the camera form made: the camera must exist (in the
+  segment where the window opens), the window can't cross a segment join,
+  end before it starts, last under `CameraOverride.minimumDuration`, or
+  overlap another. The form and the lane share the messages
+  (`cameraWindowMessage`).
+- **Dragging:** the bar moves the whole window (both stored locations, by
+  the same shift); a handle at each end, with the resize pointer, moves
+  just that end. Drags now move a list of stored locations, so annotations
+  and labels (one location) and windows (one or two) share one path. A
+  landing that breaks the rules shows a red ghost and the reason, and is
+  refused on drop.
+- **Context menu:** Start at Playhead and End at Playhead instead of Move to
+  Playhead, for frame-accurate switches.
+- **Adding:** Add Camera, the lane's menu, or double-clicking it opens the
+  camera form with the start at the playhead and the end 10 s later.
+- **Undo:** camera windows go through `JourneyEditor` too, from the
+  timeline, the form, and the list ("Move/Resize/Edit/Add/Delete Camera
+  Selection").
+- **Checked by a scripted run** against a copy of the database on journey
+  3: moving the window and its end, each undone back to the original, and a
+  drag across a join refused with the reason.
 
 ## Decisions
 

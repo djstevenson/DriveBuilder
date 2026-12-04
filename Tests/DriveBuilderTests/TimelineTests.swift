@@ -152,6 +152,48 @@ private func placement(
     #expect(ambiguous < 10)
 }
 
+// MARK: - Camera windows
+
+/// Two segments of the northbound track: 20 s from the start, with a left
+/// camera, then from 50 s in, without one.
+private func twoSegmentsWithLeftCameraFirst() throws -> JourneyPlacement {
+    var first = segment(0, length: 20)
+    first.startOffsets.left = 5
+    return try placement(northbound, segments: [first, segment(1, telemetry: 50)])
+}
+
+@Test func cameraWindowsMustFitTheirSegmentAndCamera() throws {
+    let twoSegments = try twoSegmentsWithLeftCameraFirst()
+    func problem(_ camera: CameraOverride.Camera, _ start: Double, _ end: Double)
+        -> JourneyPlacement.CameraWindowProblem?
+    {
+        twoSegments.cameraWindowProblem(camera: camera, from: start, to: end, others: [])
+    }
+    #expect(problem(.rear, 2, 10) == nil)
+    #expect(problem(.left, 2, 10) == nil)
+    // Ending exactly at the join belongs to the first segment.
+    #expect(problem(.rear, 12, 20) == nil)
+    #expect(problem(.rear, 15, 25) == .crossesJoin(segment: 0))
+    #expect(problem(.left, 22, 30) == .segmentLacksCamera(segment: 1))
+    #expect(problem(.rear, 10, 5) == .endsBeforeStart)
+    #expect(problem(.rear, 2, 2 + CameraOverride.minimumDuration - 0.1) == .tooShort)
+
+    let single = try placement(northbound)
+    #expect(
+        single.cameraWindowProblem(camera: .right, from: 2, to: 10, others: [])
+            == .noSuchCamera)
+}
+
+@Test func cameraWindowsMayTouchButNotOverlap() throws {
+    let placement = try twoSegmentsWithLeftCameraFirst()
+    let others = [0.0...3, 9.0...15]
+    #expect(
+        placement.cameraWindowProblem(camera: .rear, from: 3, to: 9, others: others) == nil)
+    #expect(
+        placement.cameraWindowProblem(camera: .rear, from: 3, to: 9.5, others: others)
+            == .overlaps(index: 1))
+}
+
 // MARK: - Annotation spans
 
 @Test func anAnnotationsSpanEndsAtItsPlacementAndRunsForItsBanner() throws {

@@ -231,7 +231,8 @@ struct JourneyDetailView: View {
         case .timeline:
             TimelineSection(
                 model: timeline, journey: journey, segments: segments, annotations: annotations,
-                routeMapLabels: routeMapLabels, placement: placement,
+                routeMapLabels: routeMapLabels, cameraOverrides: cameraOverrides,
+                placement: placement,
                 editor: editor)
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
@@ -286,16 +287,16 @@ struct JourneyDetailView: View {
             ChapterForm(journey: journey, databasePath: path, chapter: chapter, placement: placement) {
                 Task { await reload(.chapters) }
             }
-        case .addCameraOverride:
+        case .addCameraOverride(let start, let end):
             CameraOverrideForm(
-                journey: journey, databasePath: path, otherOverrides: cameraOverrides,
-                placement: placement
+                journey: journey, editor: editor, initialStart: start, initialEnd: end,
+                otherOverrides: cameraOverrides, placement: placement
             ) {
                 Task { await reload(.cameraOverrides) }
             }
         case .editCameraOverride(let cameraOverride):
             CameraOverrideForm(
-                journey: journey, databasePath: path, cameraOverride: cameraOverride,
+                journey: journey, editor: editor, cameraOverride: cameraOverride,
                 otherOverrides: cameraOverrides, placement: placement
             ) {
                 Task { await reload(.cameraOverrides) }
@@ -332,7 +333,8 @@ struct JourneyDetailView: View {
                 try await library.deleteChapter(id: chapter.id)
                 await reload(.chapters)
             case .cameraOverride(let cameraOverride):
-                try await library.deleteCameraOverride(id: cameraOverride.id)
+                try await editor.delete(
+                    id: cameraOverride.id, .init(cameraOverride), named: "Delete Camera Selection")
                 await reload(.cameraOverrides)
             case .segment(let segment):
                 try await library.deleteSegment(segment)

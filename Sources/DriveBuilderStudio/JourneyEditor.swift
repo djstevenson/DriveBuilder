@@ -1,8 +1,9 @@
 import DriveBuilder
 import Foundation
 
-/// Makes a journey window's changes to its annotations and route-map labels
-/// - adding, editing, moving, deleting - and registers each with the
+/// Makes a journey window's changes to its annotations, route-map labels,
+/// and camera windows - adding, editing, moving, deleting - and registers
+/// each with the
 /// window's undo manager, so Edit > Undo (⌘Z) and Redo (⇧⌘Z) step back and
 /// forth through them.
 ///
@@ -30,6 +31,9 @@ final class JourneyEditor {
         case routeMapLabel(
             journeyID: Int64, revealLocation: TrackLocation, title: String, subtitle: String,
             location: RouteMapLabel.Location, distance: Double?)
+        case cameraOverride(
+            journeyID: Int64, camera: CameraOverride.Camera, start: TrackLocation,
+            end: TrackLocation, label: String?)
 
         init(_ annotation: Annotation) {
             self = .annotation(
@@ -44,11 +48,19 @@ final class JourneyEditor {
                 distance: label.distance)
         }
 
+        init(_ cameraOverride: CameraOverride) {
+            self = .cameraOverride(
+                journeyID: cameraOverride.journeyID, camera: cameraOverride.camera,
+                start: cameraOverride.startLocation, end: cameraOverride.endLocation,
+                label: cameraOverride.label)
+        }
+
         /// The section listing items like this one.
         var section: JourneySection {
             switch self {
             case .annotation: .annotations
             case .routeMapLabel: .routeMapLabels
+            case .cameraOverride: .cameraOverrides
             }
         }
     }
@@ -155,6 +167,7 @@ final class JourneyEditor {
             switch change.before {
             case .annotation: try await library.deleteAnnotation(id: change.id)
             case .routeMapLabel: try await library.deleteRouteMapLabel(id: change.id)
+            case .cameraOverride: try await library.deleteCameraOverride(id: change.id)
             case nil: break
             }
         case (nil, let record?):
@@ -168,6 +181,9 @@ final class JourneyEditor {
                 try await library.updateRouteMapLabel(
                     id: change.id, revealLocation: revealLocation, title: title,
                     subtitle: subtitle, location: location, distance: distance)
+            case .cameraOverride(_, let camera, let start, let end, let label):
+                try await library.updateCameraOverride(
+                    id: change.id, camera: camera, start: start, end: end, label: label)
             }
         }
     }
@@ -201,6 +217,15 @@ final class JourneyEditor {
             return try await library.addRouteMapLabel(
                 journeyID: journeyID, revealLocation: revealLocation, title: title,
                 subtitle: subtitle, location: location, distance: distance)
+        case .cameraOverride(let journeyID, let camera, let start, let end, let label):
+            if let id {
+                try await library.restoreCameraOverride(
+                    id: id, journeyID: journeyID, camera: camera, start: start, end: end,
+                    label: label)
+                return id
+            }
+            return try await library.addCameraOverride(
+                journeyID: journeyID, camera: camera, start: start, end: end, label: label)
         }
     }
 }

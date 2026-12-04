@@ -331,18 +331,22 @@ struct TelemetryStore {
 
     /// Inserts one camera-slot override for `journeyID`. A nil `label` is
     /// stored as NULL, meaning the camera's default label.
+    ///
+    /// Returns the new row's id. An `id` puts back a deleted override as it
+    /// was (for undo); nil takes the next free one.
+    @discardableResult
     func insertCameraOverride(
         journeyID: Int64, camera: CameraOverride.Camera, start: TrackLocation,
-        end: TrackLocation, label: String?
-    ) throws {
+        end: TrackLocation, label: String?, id: Int64? = nil
+    ) throws -> Int64 {
         try writeCameraOverride(
             sql: """
                 INSERT INTO camera_overrides
                     (camera, start_latitude, start_longitude, end_latitude, end_longitude,
-                    label, journey_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    label, journey_id, id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-            camera: camera, start: start, end: end, label: label, key: journeyID)
+            camera: camera, start: start, end: end, label: label, key: journeyID, id: id)
     }
 
     /// Rewrites one camera-slot override's fields.
@@ -361,11 +365,14 @@ struct TelemetryStore {
     }
 
     /// Runs an insert or update whose parameters are the override's fields
-    /// followed by `key` (the journey id or the row id).
+    /// followed by `key` (the journey id or the row id) and, for an insert,
+    /// the new row's `id` (nil for the next free one). Returns the id of
+    /// the last row inserted.
+    @discardableResult
     private func writeCameraOverride(
         sql: String, camera: CameraOverride.Camera, start: TrackLocation, end: TrackLocation,
-        label: String?, key: Int64
-    ) throws {
+        label: String?, key: Int64, id: Int64? = nil
+    ) throws -> Int64 {
         let database = try open(flags: SQLITE_OPEN_READWRITE)
         defer { sqlite3_close(database) }
 
@@ -384,10 +391,17 @@ struct TelemetryStore {
             sqlite3_bind_null(statement, 6)
         }
         sqlite3_bind_int64(statement, 7, key)
+        if sqlite3_bind_parameter_count(statement) >= 8 {
+            Self.bind(id, to: statement, at: 8)
+        }
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
+            if let id, sqlite3_extended_errcode(database) == Self.constraintPrimaryKey {
+                throw TelemetryStoreError.rowExists(table: "camera_overrides", id: id)
+            }
             throw TelemetryStoreError.queryFailed(message: Self.lastErrorMessage(database))
         }
+        return sqlite3_last_insert_rowid(database)
     }
 
     /// Removes one camera-slot override.

@@ -6,6 +6,13 @@ import Observation
 enum TimelineItemID: Hashable {
     case annotation(Int64)
     case routeMapLabel(Int64)
+    case cameraOverride(Int64)
+}
+
+/// Which part of an item a drag moves: the whole of it, or just the start
+/// or end of a window (an item whose ends are both stored).
+enum TimelineDragPart: Sendable {
+    case whole, start, end
 }
 
 /// The journey window's timeline: its drive preview's player, the
@@ -43,7 +50,7 @@ final class TimelineModel {
     private var pendingSeek: Double?
     private var isSeeking = false
     private var timeObserver: Any?
-    /// The latest key time a drag needs a landing worked out for, while
+    /// The latest shift a drag needs a landing worked out for, while
     /// one is being worked out (as with seeks, only the latest waits).
     private var pendingLanding: Double?
     private var isLanding = false
@@ -51,22 +58,29 @@ final class TimelineModel {
     /// An item being dragged along its lane.
     struct Drag {
         let id: TimelineItemID
-        /// The item's key time (see `TimelineLaneItem.keyTime`) before the
-        /// drag.
-        let originalKeyTime: Double
-        /// Where the pointer has the key time now.
-        var proposedKeyTime: Double
-        /// Where the item would land, worked out for `proposedKeyTime` or,
+        let part: TimelineDragPart
+        /// The drive times of the item's stored locations that the drag
+        /// moves, before it: one for most items (an annotation's end, a
+        /// label's reveal, a window's dragged edge), both ends of a window
+        /// moved whole.
+        let originals: [Double]
+        /// How far the pointer has moved them, in seconds.
+        var shift: Double
+        /// Where the moved locations would land, worked out for `shift` or,
         /// while that's under way, a recent one; nil until the first.
         var landing: Landing?
+
+        /// Where the first moved location is now: what the player shows.
+        var proposedKeyTime: Double { originals[0] + shift }
     }
 
-    /// Where a dragged item would land if dropped at `keyTime`: stored as
-    /// a location, it lands when the drive passes that (see
-    /// `JourneyPlacement.drop(atDriveSeconds:)`), or can't be dropped there.
+    /// Where a dragged item's moved locations would land if dropped after
+    /// `shift`: stored as locations, each lands when the drive passes it
+    /// (see `JourneyPlacement.drop(atDriveSeconds:)`), in `Drag.originals`
+    /// order - or why one can't be dropped there.
     struct Landing {
-        let keyTime: Double
-        let result: Result<JourneyPlacement.Drop, DropFailure>
+        let shift: Double
+        let result: Result<[JourneyPlacement.Drop], DropFailure>
     }
 
     struct DropFailure: Error {
@@ -224,31 +238,32 @@ final class TimelineModel {
 
     // MARK: - Dragging items
 
-    /// Follows a drag of `id`, whose key time was `originalKeyTime`, to
-    /// `keyTime`: the player shows that moment, and where the item would
-    /// land is worked out in the background.
+    /// Follows a drag of `part` of `id`, whose moved locations were at
+    /// `originals` (drive seconds), by `shift` seconds: the player shows
+    /// where the first now is, and where they'd all land is worked out in
+    /// the background.
     func drag(
-        _ id: TimelineItemID, from originalKeyTime: Double, to keyTime: Double,
-        on placement: JourneyPlacement
+        _ id: TimelineItemID, part: TimelineDragPart, from originals: [Double],
+        by shift: Double, on placement: JourneyPlacement
     ) {
-        guard let preview else { return }
-        let keyTime = min(max(keyTime, 0), preview.duration)
-        if drag?.id != id {
+        guard let preview, let first = originals.first else { return }
+        if drag?.id != id || drag?.part != part {
             pause()
-            drag = Drag(id: id, originalKeyTime: originalKeyTime, proposedKeyTime: keyTime)
+            drag = Drag(id: id, part: part, originals: originals, shift: shift)
         }
-        drag?.proposedKeyTime = keyTime
+        drag?.shift = shift
         selection = id
         // Not paging the lanes: they'd slide under the pointer.
-        seek(to: keyTime, reveal: false)
-        pendingLanding = keyTime
+        seek(to: min(max(first + shift, 0), preview.duration), reveal: false)
+        pendingLanding = shift
         guard !isLanding else { return }
         isLanding = true
         Task {
-            while let keyTime = pendingLanding, drag != nil {
+            while let shift = pendingLanding, let drag {
                 pendingLanding = nil
-                let landing = await Self.landing(at: keyTime, on: placement)
-                drag?.landing = landing
+                let landing = await Self.landing(
+                    of: drag.originals, by: shift, on: placement, duration: preview.duration)
+                self.drag?.landing = landing
             }
             pendingLanding = nil
             isLanding = false
@@ -260,8 +275,9 @@ final class TimelineModel {
     /// ghost) until `endDrag()`, so the item doesn't jump back while the
     /// move is saved.
     func dropLanding(on placement: JourneyPlacement) async -> Landing? {
-        guard let drag else { return nil }
-        let landing = await Self.landing(at: drag.proposedKeyTime, on: placement)
+        guard let drag, let preview else { return nil }
+        let landing = await Self.landing(
+            of: drag.originals, by: drag.shift, on: placement, duration: preview.duration)
         self.drag?.landing = landing
         return landing
     }
@@ -274,21 +290,32 @@ final class TimelineModel {
     /// Off the main actor: placing scans the whole track, ~10 ms in a debug
     /// build, too long to do on every pointer move.
     @concurrent
-    private static func landing(at keyTime: Double, on placement: JourneyPlacement) async
-        -> Landing
-    {
-        let result: Result<JourneyPlacement.Drop, DropFailure> =
-            switch placement.drop(atDriveSeconds: keyTime) {
-            case .success(let drop): .success(drop)
+    private static func landing(
+        of originals: [Double], by shift: Double, on placement: JourneyPlacement,
+        duration: Double
+    ) async -> Landing {
+        var drops: [JourneyPlacement.Drop] = []
+        for original in originals {
+            let seconds = min(max(original + shift, 0), duration)
+            switch placement.drop(atDriveSeconds: seconds) {
+            case .success(let drop):
+                drops.append(drop)
             case .failure(.ambiguous):
-                .failure(
-                    DropFailure(
-                        reason: "The drive passes here more than once, so it can\u{2019}t "
-                            + "be pinned down. Drop it a little further along."))
-            case .failure(let error): .failure(DropFailure(reason: error.description))
-            case nil: .failure(DropFailure(reason: "That\u{2019}s off the recorded track."))
+                return Landing(
+                    shift: shift,
+                    result: .failure(
+                        DropFailure(
+                            reason: "The drive passes here more than once, so it can\u{2019}t "
+                                + "be pinned down. Drop it a little further along.")))
+            case .failure(let error):
+                return Landing(shift: shift, result: .failure(DropFailure(reason: error.description)))
+            case nil:
+                return Landing(
+                    shift: shift,
+                    result: .failure(DropFailure(reason: "That\u{2019}s off the recorded track.")))
             }
-        return Landing(keyTime: keyTime, result: result)
+        }
+        return Landing(shift: shift, result: .success(drops))
     }
 
     // MARK: - Zoom
@@ -312,8 +339,6 @@ final class TimelineModel {
         viewport?.scroll(by: points)
     }
 
-    // MARK: - Following the player
-
     // MARK: - Banner previews
 
     /// Annotation banners by their text, kept because making one draws the
@@ -328,6 +353,8 @@ final class TimelineModel {
         bannerPreviews[text] = preview
         return preview
     }
+
+    // MARK: - Following the player
 
     private func observeTime() {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
