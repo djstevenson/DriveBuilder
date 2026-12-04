@@ -143,6 +143,11 @@ struct JourneyDetailView: View {
             editor.undoManager = undoManager
             editor.reload = { await reload($0) }
             editor.showFailure = { failure = $0 }
+            editor.reloadSpeedLimits = {
+                await timeline.loadSpeedLimits(
+                    journeyID: journey.id, databasePath: model.databasePath)
+                await loadRenderStates()
+            }
         }
         .task(id: ItemsLoadKey(journeyID: journey.id, outputsVersion: model.outputsVersion)) {
             await loadSegments()
@@ -231,7 +236,8 @@ struct JourneyDetailView: View {
         case .timeline:
             TimelineSection(
                 model: timeline, journey: journey, segments: segments, annotations: annotations,
-                routeMapLabels: routeMapLabels, placement: placement,
+                routeMapLabels: routeMapLabels, cameraOverrides: cameraOverrides,
+                placement: placement,
                 editor: editor)
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
@@ -279,23 +285,23 @@ struct JourneyDetailView: View {
                 Task { await reload(.routeMapLabels) }
             }
         case .addChapter:
-            ChapterForm(journey: journey, databasePath: path, placement: placement) {
+            ChapterForm(journey: journey, editor: editor, placement: placement) {
                 Task { await reload(.chapters) }
             }
         case .editChapter(let chapter):
-            ChapterForm(journey: journey, databasePath: path, chapter: chapter, placement: placement) {
+            ChapterForm(journey: journey, editor: editor, chapter: chapter, placement: placement) {
                 Task { await reload(.chapters) }
             }
-        case .addCameraOverride:
+        case .addCameraOverride(let start, let end):
             CameraOverrideForm(
-                journey: journey, databasePath: path, otherOverrides: cameraOverrides,
-                placement: placement
+                journey: journey, editor: editor, initialStart: start, initialEnd: end,
+                otherOverrides: cameraOverrides, placement: placement
             ) {
                 Task { await reload(.cameraOverrides) }
             }
         case .editCameraOverride(let cameraOverride):
             CameraOverrideForm(
-                journey: journey, databasePath: path, cameraOverride: cameraOverride,
+                journey: journey, editor: editor, cameraOverride: cameraOverride,
                 otherOverrides: cameraOverrides, placement: placement
             ) {
                 Task { await reload(.cameraOverrides) }
@@ -306,6 +312,25 @@ struct JourneyDetailView: View {
                 isLast: edit.segment.id == segments.last?.id
             ) {
                 Task { await reload(.sources) }
+            }
+        case .addSpeedLimitChange(let seconds):
+            SpeedLimitChangeForm(
+                current: timeline.speedLimits?.limit(atDriveSeconds: seconds),
+                when: ClockTime.text(for: seconds)
+            ) { limit in
+                guard let profile = timeline.speedLimits else { return "The limits aren\u{2019}t loaded yet." }
+                switch profile.adding(limit, atDriveSeconds: seconds) {
+                case .success(let edit):
+                    do {
+                        try await editor.apply(edit, named: "Add Speed Limit Change")
+                    } catch {
+                        return String(describing: error)
+                    }
+                    await editor.reloadSpeedLimits()
+                    return nil
+                case .failure(let problem):
+                    return problem.description
+                }
             }
         case .movie(let url, let title):
             MoviePlayerView(url: url, title: title)
@@ -329,10 +354,11 @@ struct JourneyDetailView: View {
                     id: label.id, .init(label), named: "Delete Route Map Label")
                 await reload(.routeMapLabels)
             case .chapter(let chapter):
-                try await library.deleteChapter(id: chapter.id)
+                try await editor.delete(id: chapter.id, .init(chapter), named: "Delete Chapter")
                 await reload(.chapters)
             case .cameraOverride(let cameraOverride):
-                try await library.deleteCameraOverride(id: cameraOverride.id)
+                try await editor.delete(
+                    id: cameraOverride.id, .init(cameraOverride), named: "Delete Camera Selection")
                 await reload(.cameraOverrides)
             case .segment(let segment):
                 try await library.deleteSegment(segment)

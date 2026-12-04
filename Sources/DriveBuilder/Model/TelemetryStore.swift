@@ -10,6 +10,9 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
     case duplicateAnnotation(video: String)
     /// Restoring a deleted row under its old id found the id taken.
     case rowExists(table: String, id: Int64)
+    /// A speed-limit edit's rows no longer all have the limit it expected
+    /// (they've been edited since, in Studio or by hand), so it wasn't made.
+    case speedLimitsChanged
     case duplicateJourney(source: String)
     case telemetryAlreadyStored(journeyID: Int64)
 
@@ -29,6 +32,8 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
             "An annotation named \"\(video)\" already exists for this journey"
         case .rowExists(let table, let id):
             "Row \(id) of \(table) is already in use, so the deleted row can't be put back"
+        case .speedLimitsChanged:
+            "The speed limits there have changed since, so the edit wasn't made"
         case .duplicateJourney(let source):
             "A journey with source directory \"\(source)\" already exists"
         case .telemetryAlreadyStored(let journeyID):
@@ -331,18 +336,22 @@ struct TelemetryStore {
 
     /// Inserts one camera-slot override for `journeyID`. A nil `label` is
     /// stored as NULL, meaning the camera's default label.
+    ///
+    /// Returns the new row's id. An `id` puts back a deleted override as it
+    /// was (for undo); nil takes the next free one.
+    @discardableResult
     func insertCameraOverride(
         journeyID: Int64, camera: CameraOverride.Camera, start: TrackLocation,
-        end: TrackLocation, label: String?
-    ) throws {
+        end: TrackLocation, label: String?, id: Int64? = nil
+    ) throws -> Int64 {
         try writeCameraOverride(
             sql: """
                 INSERT INTO camera_overrides
                     (camera, start_latitude, start_longitude, end_latitude, end_longitude,
-                    label, journey_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    label, journey_id, id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-            camera: camera, start: start, end: end, label: label, key: journeyID)
+            camera: camera, start: start, end: end, label: label, key: journeyID, id: id)
     }
 
     /// Rewrites one camera-slot override's fields.
@@ -361,11 +370,14 @@ struct TelemetryStore {
     }
 
     /// Runs an insert or update whose parameters are the override's fields
-    /// followed by `key` (the journey id or the row id).
+    /// followed by `key` (the journey id or the row id) and, for an insert,
+    /// the new row's `id` (nil for the next free one). Returns the id of
+    /// the last row inserted.
+    @discardableResult
     private func writeCameraOverride(
         sql: String, camera: CameraOverride.Camera, start: TrackLocation, end: TrackLocation,
-        label: String?, key: Int64
-    ) throws {
+        label: String?, key: Int64, id: Int64? = nil
+    ) throws -> Int64 {
         let database = try open(flags: SQLITE_OPEN_READWRITE)
         defer { sqlite3_close(database) }
 
@@ -384,10 +396,17 @@ struct TelemetryStore {
             sqlite3_bind_null(statement, 6)
         }
         sqlite3_bind_int64(statement, 7, key)
+        if sqlite3_bind_parameter_count(statement) >= 8 {
+            Self.bind(id, to: statement, at: 8)
+        }
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
+            if let id, sqlite3_extended_errcode(database) == Self.constraintPrimaryKey {
+                throw TelemetryStoreError.rowExists(table: "camera_overrides", id: id)
+            }
             throw TelemetryStoreError.queryFailed(message: Self.lastErrorMessage(database))
         }
+        return sqlite3_last_insert_rowid(database)
     }
 
     /// Removes one camera-slot override.
@@ -872,7 +891,7 @@ struct TelemetryStore {
     /// Binds `value` to parameter `index`, or NULL for nil.
     /// SQLite's `SQLITE_CONSTRAINT_PRIMARYKEY` extended result code, a C
     /// macro expression Swift doesn't import.
-    private static let constraintPrimaryKey = SQLITE_CONSTRAINT | (6 << 8)
+    static let constraintPrimaryKey = SQLITE_CONSTRAINT | (6 << 8)
 
     private static func bind(_ value: Int64?, to statement: OpaquePointer?, at index: Int32) {
         if let value {

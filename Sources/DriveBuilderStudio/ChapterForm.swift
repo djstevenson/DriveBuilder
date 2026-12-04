@@ -9,7 +9,8 @@ struct ChapterForm: View {
     @Environment(\.dismiss) private var dismiss
 
     let journey: JourneySummary
-    let databasePath: String
+    /// Saves the chapter, undoably.
+    let editor: JourneyEditor
     /// The chapter being edited; nil means the form creates a new one.
     let chapter: Chapter?
     /// The journey's track, to show when the chapter starts; nil while
@@ -25,11 +26,11 @@ struct ChapterForm: View {
     @State private var saveError: String?
 
     init(
-        journey: JourneySummary, databasePath: String, chapter: Chapter? = nil,
+        journey: JourneySummary, editor: JourneyEditor, chapter: Chapter? = nil,
         placement: JourneyPlacement?, onSave: @escaping () -> Void
     ) {
         self.journey = journey
-        self.databasePath = databasePath
+        self.editor = editor
         self.chapter = chapter
         self.placement = placement
         self.onSave = onSave
@@ -93,12 +94,13 @@ struct ChapterForm: View {
         let title = title.trimmingCharacters(in: .whitespaces)
         Task {
             do {
-                let library = JourneyLibrary(databasePath: databasePath)
+                let record = JourneyEditor.Record.chapter(
+                    journeyID: journey.id, title: title, location: location)
                 if let chapter {
-                    try await library.updateChapter(id: chapter.id, title: title, location: location)
+                    try await editor.update(
+                        id: chapter.id, from: .init(chapter), to: record, named: "Edit Chapter")
                 } else {
-                    try await library.addChapter(
-                        journeyID: journey.id, title: title, location: location)
+                    try await editor.add(record, named: "Add Chapter")
                 }
                 onSave()
                 dismiss()

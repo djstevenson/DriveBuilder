@@ -210,3 +210,61 @@ private struct Workspace {
 
     #expect(try workspace.states()["final.mov"] == .changed)
 }
+
+@Test func editingSpeedLimitsMarksTheDialsAndFinalVideoOutOfDate() throws {
+    let workspace = try Workspace()
+    defer { workspace.remove() }
+    try workspace.render("intro.mov", secondsAgo: 120)
+    try workspace.render("dials.mov", secondsAgo: 120)
+    try workspace.render("final.mov", secondsAgo: 60)
+    #expect(try workspace.states()["dials.mov"] == .upToDate)
+
+    let profile = SpeedLimitProfile(
+        journeyID: 1, records: try workspace.store.records(journeyID: 1),
+        segments: try workspace.store.journeySegments(journeyID: 1))
+    try workspace.store.apply(try #require(profile.deleting(profile.changes[3])))
+
+    let states = try workspace.states()
+    #expect(states["dials.mov"] == .changed)
+    #expect(states["final.mov"] == .changed)
+    #expect(states["intro.mov"] == .upToDate)
+}
+
+@Test func dialsRecordedBeforeSpeedLimitFingerprintsStayUpToDate() throws {
+    let workspace = try Workspace()
+    defer { workspace.remove() }
+    try workspace.render("dials.mov")
+    // As recorded before records noted the limits.
+    var records = try workspace.inputs.loadRecords()
+    records["dials.mov"]?.speedLimits = nil
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(records).write(
+        to: workspace.directory.appending(path: "output/\(RenderInputs.recordsFile)"))
+
+    let profile = SpeedLimitProfile(
+        journeyID: 1, records: try workspace.store.records(journeyID: 1),
+        segments: try workspace.store.journeySegments(journeyID: 1))
+    try workspace.store.apply(try #require(profile.deleting(profile.changes[3])))
+    #expect(try workspace.states()["dials.mov"] == .upToDate)
+}
+
+@Test func aStudioLimitEditMarksDialsRecordedBeforeLimitFingerprintsOutOfDate() async throws {
+    let workspace = try Workspace()
+    defer { workspace.remove() }
+    try workspace.render("dials.mov")
+    // As recorded before records noted the limits.
+    var records = try workspace.inputs.loadRecords()
+    records["dials.mov"]?.speedLimits = nil
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(records).write(
+        to: workspace.directory.appending(path: "output/\(RenderInputs.recordsFile)"))
+
+    let profile = SpeedLimitProfile(
+        journeyID: 1, records: try workspace.store.records(journeyID: 1),
+        segments: try workspace.store.journeySegments(journeyID: 1))
+    let edit = try #require(profile.deleting(profile.changes[3]))
+    try await JourneyLibrary(databasePath: workspace.store.path).apply(edit)
+    #expect(try workspace.states()["dials.mov"] == .changed)
+}

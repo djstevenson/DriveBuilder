@@ -1,8 +1,9 @@
 import DriveBuilder
 import Foundation
 
-/// Makes a journey window's changes to its annotations and route-map labels
-/// - adding, editing, moving, deleting - and registers each with the
+/// Makes a journey window's changes to its annotations, route-map labels,
+/// camera windows, and chapters - adding, editing, moving, deleting - and
+/// registers each with the
 /// window's undo manager, so Edit > Undo (⌘Z) and Redo (⇧⌘Z) step back and
 /// forth through them.
 ///
@@ -19,6 +20,9 @@ final class JourneyEditor {
     var reload: (JourneySection) async -> Void = { _ in }
     /// Reports an undo or redo that couldn't be made.
     var showFailure: (JourneyFailure) -> Void = { _ in }
+    /// Re-reads the journey's speed limits (and what's out of date) after
+    /// an undo or redo changes them.
+    var reloadSpeedLimits: () async -> Void = {}
 
     /// Each change waits for the one before it, so a quick run of undos
     /// reaches the database in order.
@@ -30,6 +34,10 @@ final class JourneyEditor {
         case routeMapLabel(
             journeyID: Int64, revealLocation: TrackLocation, title: String, subtitle: String,
             location: RouteMapLabel.Location, distance: Double?)
+        case cameraOverride(
+            journeyID: Int64, camera: CameraOverride.Camera, start: TrackLocation,
+            end: TrackLocation, label: String?)
+        case chapter(journeyID: Int64, title: String, location: TrackLocation)
 
         init(_ annotation: Annotation) {
             self = .annotation(
@@ -44,11 +52,25 @@ final class JourneyEditor {
                 distance: label.distance)
         }
 
+        init(_ cameraOverride: CameraOverride) {
+            self = .cameraOverride(
+                journeyID: cameraOverride.journeyID, camera: cameraOverride.camera,
+                start: cameraOverride.startLocation, end: cameraOverride.endLocation,
+                label: cameraOverride.label)
+        }
+
+        init(_ chapter: Chapter) {
+            self = .chapter(
+                journeyID: chapter.journeyID, title: chapter.title, location: chapter.location)
+        }
+
         /// The section listing items like this one.
         var section: JourneySection {
             switch self {
             case .annotation: .annotations
             case .routeMapLabel: .routeMapLabels
+            case .cameraOverride: .cameraOverrides
+            case .chapter: .chapters
             }
         }
     }
@@ -97,7 +119,47 @@ final class JourneyEditor {
         register(change)
     }
 
+    /// Makes `edit` to the journey's speed limits (see `SpeedLimitEdit`),
+    /// undoably: its undo is the same stretch set back.
+    func apply(_ edit: SpeedLimitEdit, named name: String) async throws {
+        try await enqueue { [databasePath] in
+            try await JourneyLibrary(databasePath: databasePath).apply(edit)
+        }
+        register(edit, named: name)
+    }
+
     // MARK: - Undo and redo
+
+    /// Lets the undo manager take speed-limit `edit` back.
+    private func register(_ edit: SpeedLimitEdit, named name: String) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated {
+                editor.revert(edit, named: name)
+            }
+        }
+        undoManager.setActionName(name)
+    }
+
+    /// Makes speed-limit `edit` in reverse, as `revert(_:)` does for items:
+    /// the way back registered at once, the database in turn.
+    private func revert(_ edit: SpeedLimitEdit, named name: String) {
+        let reverse = edit.reversed
+        register(reverse, named: name)
+        Task {
+            do {
+                try await enqueue { [databasePath] in
+                    try await JourneyLibrary(databasePath: databasePath).apply(reverse)
+                }
+            } catch {
+                showFailure(
+                    JourneyFailure(
+                        title: "Could not undo \u{201C}\(name)\u{201D}",
+                        message: String(describing: error)))
+            }
+            await reloadSpeedLimits()
+        }
+    }
 
     /// Lets the undo manager take `change` back.
     private func register(_ change: Change) {
@@ -155,6 +217,8 @@ final class JourneyEditor {
             switch change.before {
             case .annotation: try await library.deleteAnnotation(id: change.id)
             case .routeMapLabel: try await library.deleteRouteMapLabel(id: change.id)
+            case .cameraOverride: try await library.deleteCameraOverride(id: change.id)
+            case .chapter: try await library.deleteChapter(id: change.id)
             case nil: break
             }
         case (nil, let record?):
@@ -168,6 +232,11 @@ final class JourneyEditor {
                 try await library.updateRouteMapLabel(
                     id: change.id, revealLocation: revealLocation, title: title,
                     subtitle: subtitle, location: location, distance: distance)
+            case .cameraOverride(_, let camera, let start, let end, let label):
+                try await library.updateCameraOverride(
+                    id: change.id, camera: camera, start: start, end: end, label: label)
+            case .chapter(_, let title, let location):
+                try await library.updateChapter(id: change.id, title: title, location: location)
             }
         }
     }
@@ -201,6 +270,23 @@ final class JourneyEditor {
             return try await library.addRouteMapLabel(
                 journeyID: journeyID, revealLocation: revealLocation, title: title,
                 subtitle: subtitle, location: location, distance: distance)
+        case .cameraOverride(let journeyID, let camera, let start, let end, let label):
+            if let id {
+                try await library.restoreCameraOverride(
+                    id: id, journeyID: journeyID, camera: camera, start: start, end: end,
+                    label: label)
+                return id
+            }
+            return try await library.addCameraOverride(
+                journeyID: journeyID, camera: camera, start: start, end: end, label: label)
+        case .chapter(let journeyID, let title, let location):
+            if let id {
+                try await library.restoreChapter(
+                    id: id, journeyID: journeyID, title: title, location: location)
+                return id
+            }
+            return try await library.addChapter(
+                journeyID: journeyID, title: title, location: location)
         }
     }
 }

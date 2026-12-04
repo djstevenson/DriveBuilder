@@ -17,16 +17,46 @@ struct TimelineLaneItem: Identifiable {
     let keyTime: Double
     /// Why it won't come out as intended in the final video, if it won't.
     let warning: String?
+    /// Whether both its ends are stored locations, each of which can be
+    /// dragged on its own (a camera window), rather than one location the
+    /// whole item hangs off (an annotation's end, a label's reveal).
+    var isWindow = false
 
     var isPoint: Bool { start == end }
 
-    /// The item shifted so its key time is `keyTime`, for showing where a
-    /// drag would put it.
-    func moved(toKeyTime keyTime: Double) -> TimelineLaneItem {
-        let shift = keyTime - self.keyTime
+    /// The drive times of the stored locations a drag of `part` moves.
+    func anchors(for part: TimelineDragPart) -> [Double] {
+        guard isWindow else { return [keyTime] }
+        return switch part {
+        case .whole: [start, end]
+        case .start: [start]
+        case .end: [end]
+        }
+    }
+
+    /// The item after a drag of `part` puts its moved locations (see
+    /// `anchors(for:)`) at `times`, for showing where it would land.
+    func dragged(_ part: TimelineDragPart, to times: [Double]) -> TimelineLaneItem {
+        var start = start
+        var end = end
+        var keyTime = keyTime
+        if isWindow {
+            switch part {
+            case .whole:
+                (start, end) = (times[0], times[1])
+            case .start:
+                start = times[0]
+            case .end:
+                end = times[0]
+            }
+            keyTime = start
+        } else {
+            let shift = times[0] - keyTime
+            (start, end, keyTime) = (start + shift, end + shift, times[0])
+        }
         return TimelineLaneItem(
-            id: id, title: title, detail: detail, start: start + shift, end: end + shift,
-            keyTime: keyTime, warning: warning)
+            id: id, title: title, detail: detail, start: min(start, end), end: max(start, end),
+            keyTime: keyTime, warning: warning, isWindow: isWindow)
     }
 }
 
@@ -34,11 +64,18 @@ struct TimelineLaneItem: Identifiable {
 struct TimelineActions {
     var edit: (TimelineItemID) -> Void = { _ in }
     var delete: (TimelineItemID) -> Void = { _ in }
-    var moveToPlayhead: (TimelineItemID) -> Void = { _ in }
+    /// Moves the item (or, for a window, the given end) to the playhead.
+    var moveToPlayhead: (TimelineItemID, TimelineDragPart) -> Void = { _, _ in }
     /// The drag under way (see `TimelineModel.drag`) has been let go.
     var drop: () -> Void = {}
     /// Adds an item to the lane with this id, at the playhead.
     var addAtPlayhead: (String) -> Void = { _ in }
+    /// Sets a speed-limit change's new limit.
+    var setLimit: (TimelineItemID, Int?) -> Void = { _, _ in }
+    /// Adds a speed-limit change to this limit at the playhead.
+    var addLimitChange: (Int?) -> Void = { _ in }
+    /// Sets the whole stretch of one limit at the playhead to this limit.
+    var setStretchLimit: (Int?) -> Void = { _ in }
 }
 
 /// A lane's items, and the ones it can't show because they can't be placed
@@ -57,6 +94,87 @@ struct TimelineLane: Identifiable {
     let itemName: String
     let colour: Color
     let content: TimelineLaneContent
+    /// For the speed-limit lane: the limits and the car's speed, drawn
+    /// behind its change points.
+    var speedLimits: SpeedLimitBackground?
+}
+
+/// What the speed-limit lane draws behind its change points: a band per
+/// stretch of one limit, labelled and coloured by it, with a line at the
+/// limit and the car's speed traced across, on one mph scale.
+struct SpeedLimitBackground {
+    let bands: [SpeedLimitProfile.Band]
+    /// In drive order.
+    let trace: [(driveSeconds: Double, mph: Double)]
+
+    /// The top of the lane's mph scale: above the national limit, with room
+    /// for the trace to show going over it.
+    static let topMPH = 80.0
+
+    /// A limit's band colour: hotter for slower limits, grey where none's
+    /// known.
+    static func colour(for limit: Int?) -> Color {
+        switch limit {
+        case 20: .red
+        case 30: .orange
+        case 40: .yellow
+        case 50: .green
+        case 60: .teal
+        case 70: .blue
+        default: .gray
+        }
+    }
+
+    func draw(in context: GraphicsContext, size: CGSize, viewport: TimelineViewport) {
+        func y(_ mph: Double) -> Double {
+            size.height - min(mph / Self.topMPH, 1) * (size.height - 2) - 1
+        }
+        for band in bands where band.end >= viewport.start && band.start <= viewport.end {
+            let left = viewport.x(atSeconds: band.start)
+            let right = viewport.x(atSeconds: band.end)
+            let colour = Self.colour(for: band.limit)
+            context.fill(
+                Path(CGRect(x: left, y: 0, width: right - left, height: size.height)),
+                with: .color(colour.opacity(0.18)))
+            if let limit = band.limit {
+                context.fill(
+                    Path(CGRect(x: left, y: y(Double(limit)) - 0.5, width: right - left, height: 1)),
+                    with: .color(colour.opacity(0.8)))
+            }
+            // Labelled at its start, kept in view while it runs on.
+            if right - max(left, 0) > 26 {
+                context.draw(
+                    Text(band.limit.map { "\($0)" } ?? "?")
+                        .font(.appCaption.bold()).foregroundStyle(.secondary),
+                    at: CGPoint(x: max(left, 0) + 4, y: 2), anchor: .topLeading)
+            }
+        }
+        // The speed, as a line through the samples in view.
+        let first = trace.partitioningIndex { $0.driveSeconds >= viewport.start }
+        let last = trace.partitioningIndex { $0.driveSeconds > viewport.end }
+        let visible = trace[max(first - 1, 0)..<min(last + 1, trace.count)]
+        guard visible.count > 1 else { return }
+        var line = Path()
+        for (index, sample) in visible.enumerated() {
+            let point = CGPoint(x: viewport.x(atSeconds: sample.driveSeconds), y: y(sample.mph))
+            if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
+        }
+        context.stroke(line, with: .color(.primary.opacity(0.45)), lineWidth: 1)
+    }
+}
+
+extension RandomAccessCollection where Index == Int {
+    /// The first index whose element satisfies `predicate`, which must be
+    /// false then true along the collection; `endIndex` if none does.
+    fileprivate func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
+        var low = startIndex
+        var high = endIndex
+        while low < high {
+            let middle = (low + high) / 2
+            if predicate(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
 }
 
 /// The timeline below the player: a ruler and a row per lane, each with its
@@ -73,6 +191,9 @@ struct TimelineLanes: View {
     /// leaves items where they are.
     let placement: JourneyPlacement?
     let actions: TimelineActions
+    /// Why the drag under way would break its lane's rules where it's
+    /// landing (a camera window overlapping another, say), if it would.
+    let dragProblem: String?
 
     static let headerWidth = 180.0
     static let rulerHeight = 26.0
@@ -268,8 +389,9 @@ struct TimelineLanes: View {
         let visible = lane.content.placed.filter {
             $0.end >= viewport.start - margin && $0.start <= viewport.end + margin
         }
-        return ZStack(alignment: .topLeading) {
+        return LaneLayout {
             Canvas { context, size in
+                lane.speedLimits?.draw(in: context, size: size, viewport: viewport)
                 // Segment joins, faintly, down every lane.
                 for start in segmentStarts.dropFirst() {
                     let x = viewport.x(atSeconds: start)
@@ -294,11 +416,21 @@ struct TimelineLanes: View {
                 }
             )
             .contextMenu {
-                Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
-                    actions.addAtPlayhead(lane.id)
+                if lane.speedLimits != nil {
+                    Menu("Add Change at Playhead") {
+                        limitButtons { actions.addLimitChange($0) }
+                    }
+                    Menu("Set Limit at Playhead") {
+                        limitButtons { actions.setStretchLimit($0) }
+                    }
+                } else {
+                    Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
+                        actions.addAtPlayhead(lane.id)
+                    }
+                    .disabled(placement == nil)
                 }
-                .disabled(placement == nil)
             }
+            .layoutValue(key: LaneLayout.FillsLane.self, value: true)
             ForEach(visible) { item in
                 itemView(item, lane: lane, viewport: viewport)
             }
@@ -307,11 +439,11 @@ struct TimelineLanes: View {
                     item: ghost.item, colour: lane.colour, viewport: viewport,
                     style: ghost.isValid ? .ghost : .invalid)
                     .allowsHitTesting(false)
+                    .positioned(at: TimelineItemView.origin(of: ghost.item, in: viewport))
             }
         }
         .coordinateSpace(.named(laneSpace(lane)))
-        // A fixed size, whatever lies beyond the edges.
-        .frame(width: viewport.width, height: Self.laneHeight, alignment: .topLeading)
+        .frame(width: viewport.width, height: Self.laneHeight)
         .accessibilityIdentifier("timeline-lane-\(lane.id)")
     }
 
@@ -331,45 +463,113 @@ struct TimelineLanes: View {
         }
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { actions.edit(item.id) })
-        .gesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
-                .onChanged { value in
-                    guard let placement, let viewport = model.viewport else { return }
-                    // Keeps the item where it was grabbed under the pointer.
-                    let grabbed = viewport.seconds(atX: value.startLocation.x) - item.keyTime
-                    model.drag(
-                        item.id, from: item.keyTime,
-                        to: viewport.seconds(atX: value.location.x) - grabbed, on: placement)
+        .gesture(dragGesture(item, part: .whole, lane: lane))
+        .overlay {
+            if item.isWindow, !item.isPoint {
+                HStack(spacing: 0) {
+                    resizeHandle(item, part: .start, lane: lane)
+                    Spacer(minLength: 0)
+                    resizeHandle(item, part: .end, lane: lane)
                 }
-                .onEnded { _ in actions.drop() }
-        )
+            }
+        }
         .contextMenu {
-            Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
-            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
-                actions.moveToPlayhead(item.id)
+            if lane.speedLimits != nil {
+                Menu("Set Limit") {
+                    limitButtons { actions.setLimit(item.id, $0) }
+                }
+                Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                    actions.moveToPlayhead(item.id, .whole)
+                }
+                Divider()
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    actions.delete(item.id)
+                }
+            } else {
+                itemMenu(item)
+            }
+        }
+        .positioned(at: TimelineItemView.origin(of: item, in: viewport))
+    }
+
+    /// A button per limit that can be set, and one for none known.
+    @ViewBuilder private func limitButtons(_ choose: @escaping (Int?) -> Void) -> some View {
+        ForEach(SpeedLimitProfile.allowedLimits, id: \.self) { limit in
+            Button("\(limit) mph") { choose(limit) }
+        }
+        Button("No Limit Known") { choose(nil) }
+    }
+
+    /// The context menu of an item on any lane but speed limits.
+    @ViewBuilder private func itemMenu(_ item: TimelineLaneItem) -> some View {
+        Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
+        if item.isWindow {
+            Button("Start at Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id, .start)
             }
             .disabled(placement == nil)
-            Divider()
-            Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
-                actions.delete(item.id)
+            Button("End at Playhead", systemImage: "arrow.left.to.line") {
+                actions.moveToPlayhead(item.id, .end)
             }
+            .disabled(placement == nil)
+        } else {
+            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id, .whole)
+            }
+            .disabled(placement == nil)
+        }
+        Divider()
+        Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
+            actions.delete(item.id)
         }
     }
 
+    /// A strip at one end of a window, for dragging just that end.
+    private func resizeHandle(
+        _ item: TimelineLaneItem, part: TimelineDragPart, lane: TimelineLane
+    ) -> some View {
+        Color.clear
+            .frame(width: 7)
+            .contentShape(Rectangle())
+            .pointerStyle(.frameResize(position: part == .start ? .leading : .trailing))
+            .gesture(dragGesture(item, part: part, lane: lane))
+            .help(part == .start ? "Drag to move the start" : "Drag to move the end")
+    }
+
+    /// Drags `part` of `item` along its lane, by however far the pointer
+    /// has moved since the drag began.
+    private func dragGesture(
+        _ item: TimelineLaneItem, part: TimelineDragPart, lane: TimelineLane
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
+            .onChanged { value in
+                guard let placement, let viewport = model.viewport else { return }
+                let shift =
+                    viewport.seconds(atX: value.location.x)
+                    - viewport.seconds(atX: value.startLocation.x)
+                model.drag(
+                    item.id, part: part, from: item.anchors(for: part), by: shift,
+                    on: placement)
+            }
+            .onEnded { _ in actions.drop() }
+    }
+
     /// Where the item being dragged in `lane` would land: valid, or in red
-    /// where it can't be dropped. Until the first landing's worked out, it
-    /// follows the pointer.
+    /// where it can't be dropped (off the track, ambiguous, or breaking the
+    /// lane's rules - see `dragProblem`). Until the first landing's worked
+    /// out, it follows the pointer.
     private func ghost(in lane: TimelineLane) -> (item: TimelineLaneItem, isValid: Bool)? {
         guard let drag = model.drag,
             let item = lane.content.placed.first(where: { $0.id == drag.id })
         else { return nil }
         switch drag.landing?.result {
-        case .success(let drop):
-            return (item.moved(toKeyTime: drop.placement.driveSeconds), true)
+        case .success(let landed):
+            return (item.dragged(drag.part, to: landed.times), dragProblem == nil)
         case .failure:
-            return (item.moved(toKeyTime: drag.landing?.keyTime ?? drag.proposedKeyTime), false)
+            let shift = drag.landing?.shift ?? drag.shift
+            return (item.dragged(drag.part, to: drag.originals.map { $0 + shift }), false)
         case nil:
-            return (item.moved(toKeyTime: drag.proposedKeyTime), true)
+            return (item.dragged(drag.part, to: drag.originals.map { $0 + drag.shift }), true)
         }
     }
 
@@ -443,11 +643,11 @@ struct TimelineItemView: View {
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(identifier)
-        .positioned(at: origin)
     }
 
-    /// Where the item's top-leading corner sits in the lane.
-    private var origin: CGPoint {
+    /// Where `item`'s top-leading corner sits in its lane, for
+    /// `positioned(at:)`, applied by the lane outside its gestures.
+    static func origin(of item: TimelineLaneItem, in viewport: TimelineViewport) -> CGPoint {
         if item.isPoint {
             CGPoint(
                 x: viewport.x(atSeconds: item.start) - 6.5,
@@ -461,6 +661,8 @@ struct TimelineItemView: View {
         switch item.id {
         case .annotation(let id): "timeline-item-annotation-\(id)"
         case .routeMapLabel(let id): "timeline-item-route-map-label-\(id)"
+        case .cameraOverride(let id): "timeline-item-camera-override-\(id)"
+        case .speedLimitChange(let id): "timeline-item-speed-limit-change-\(id)"
         }
     }
 
@@ -534,12 +736,47 @@ struct TimelineItemView: View {
 }
 
 extension View {
-    /// Puts the view's top-leading corner at `origin` in a top-leading
-    /// ZStack, by alignment guides rather than an offset, so it's laid out -
-    /// and so clicked, dragged, and hovered - where it's drawn.
+    /// Puts the view's top-leading corner at `origin` in a `LaneLayout`.
     fileprivate func positioned(at origin: CGPoint) -> some View {
-        alignmentGuide(.leading) { _ in -origin.x }
-            .alignmentGuide(.top) { _ in -origin.y }
+        layoutValue(key: LaneLayout.Origin.self, value: origin)
+    }
+}
+
+/// A lane's contents: each item placed with its top-leading corner at its
+/// own `Origin`, at its own size, and the background (`FillsLane`) across
+/// the whole lane. The lane is always exactly the size it's offered.
+///
+/// Items are laid out, not offset, so they're clicked, dragged, and hovered
+/// where they're drawn. A ZStack placed by alignment guides did that too,
+/// but sized itself to enclose items running off the leading edge, which
+/// then slid every item in the lane along by however far that one ran off.
+private struct LaneLayout: Layout {
+    struct Origin: LayoutValueKey {
+        static let defaultValue = CGPoint.zero
+    }
+
+    struct FillsLane: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize
+    {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        for subview in subviews {
+            if subview[FillsLane.self] {
+                subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            } else {
+                let origin = subview[Origin.self]
+                subview.place(
+                    at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                    anchor: .topLeading, proposal: .unspecified)
+            }
+        }
     }
 }
 
