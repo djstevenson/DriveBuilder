@@ -662,6 +662,7 @@ struct TimelineItemView: View {
         case .annotation(let id): "timeline-item-annotation-\(id)"
         case .routeMapLabel(let id): "timeline-item-route-map-label-\(id)"
         case .cameraOverride(let id): "timeline-item-camera-override-\(id)"
+        case .chapter(let id): "timeline-item-chapter-\(id)"
         case .speedLimitChange(let id): "timeline-item-speed-limit-change-\(id)"
         }
     }

@@ -2,8 +2,8 @@ import DriveBuilder
 import SwiftUI
 
 /// The journey window's Timeline section: the drive's front footage in a
-/// player, with a lane each for annotations, secondary camera windows, and
-/// route-map labels below,
+/// player, with a lane each for annotations, secondary camera windows, speed
+/// limits, route-map labels, and chapters below,
 /// laid out on the drive's clock. Click to move the playhead or select an
 /// item, double-click an empty part of a lane to add an item there, drag an
 /// item to move it, double-click (or ⏎) to edit it, ⌫ to
@@ -17,6 +17,7 @@ struct TimelineSection: View {
     let annotations: [Annotation]
     let routeMapLabels: [RouteMapLabel]
     let cameraOverrides: [CameraOverride]
+    let chapters: [Chapter]
     /// The journey's track, for when items happen; nil while loading.
     let placement: JourneyPlacement?
     /// Moves items undoably, and re-reads their section after undo or
@@ -44,6 +45,11 @@ struct TimelineSection: View {
                 add(toLane: "route-map-labels")
             }
             .help("Add a route map label appearing at the playhead")
+            .disabled(placement == nil)
+            Button("Add Chapter", systemImage: "plus") {
+                add(toLane: "chapters")
+            }
+            .help("Add a chapter starting at the playhead")
             .disabled(placement == nil)
             Toggle("Banner Preview", systemImage: "text.bubble", isOn: $showsBannerPreview)
                 .toggleStyle(.button)
@@ -229,6 +235,9 @@ struct TimelineSection: View {
                 id: "route-map-labels", title: "Route Map Labels", itemName: "Label",
                 colour: .teal,
                 content: routeMapLabelContent),
+            TimelineLane(
+                id: "chapters", title: "Chapters", itemName: "Chapter", colour: .pink,
+                content: chapterContent),
         ]
     }
 
@@ -255,6 +264,10 @@ struct TimelineSection: View {
             if let cameraOverride = cameraOverrides.first(where: { $0.id == id }) {
                 presenter.showSheet(.editCameraOverride(cameraOverride))
             }
+        case .chapter(let id):
+            if let chapter = chapters.first(where: { $0.id == id }) {
+                presenter.showSheet(.editChapter(chapter))
+            }
         case .speedLimitChange:
             // Its limit is set from its context menu instead.
             break
@@ -274,6 +287,10 @@ struct TimelineSection: View {
         case .cameraOverride(let id):
             if let cameraOverride = cameraOverrides.first(where: { $0.id == id }) {
                 presenter.confirmDeletion(.cameraOverride(cameraOverride))
+            }
+        case .chapter(let id):
+            if let chapter = chapters.first(where: { $0.id == id }) {
+                presenter.confirmDeletion(.chapter(chapter))
             }
         case .speedLimitChange:
             // No confirmation: it's one undo away, as a drag would be.
@@ -300,6 +317,8 @@ struct TimelineSection: View {
             let later = placement?.location(
                 atDriveSeconds: model.playheadSeconds + Self.newCameraWindowSeconds)
             presenter.showSheet(.addCameraOverride(start: here, end: later))
+        case "chapters":
+            presenter.showSheet(.addChapter(at: here))
         case "speed-limits":
             presenter.showSheet(.addSpeedLimitChange(atDriveSeconds: model.playheadSeconds))
         default:
@@ -453,6 +472,15 @@ struct TimelineSection: View {
                         start: start, end: end, label: cameraOverride.label),
                     named: part == .whole ? "Move Camera Selection" : "Resize Camera Selection")
                 await editor.reload(.cameraOverrides)
+            case .chapter(let id):
+                guard let chapter = chapters.first(where: { $0.id == id }) else { return }
+                try await editor.update(
+                    id: id, from: .init(chapter),
+                    to: .chapter(
+                        journeyID: chapter.journeyID, title: chapter.title,
+                        location: locations[0]),
+                    named: "Move Chapter")
+                await editor.reload(.chapters)
             case .speedLimitChange:
                 break
             }
@@ -642,6 +670,52 @@ struct TimelineSection: View {
     /// "30 mph", or "no limit known".
     static func limitText(_ limit: Int?) -> String {
         limit.map { "\($0) mph" } ?? "no limit known"
+    }
+
+    /// Each chapter as a point where the drive reaches it, with a warning
+    /// if the final video would skip it (after the drive), fail on it (at
+    /// the same moment as another), or YouTube wouldn't show the chapters
+    /// (less than `YouTubeChapterList.minimumLength` from a neighbour).
+    private var chapterContent: TimelineLaneContent {
+        guard let placement else { return TimelineLaneContent() }
+        var content = TimelineLaneContent()
+        var placed: [(chapter: Chapter, seconds: Double, caption: String)] = []
+        for chapter in chapters {
+            switch placement.place(chapter.location) {
+            case .success(let reached):
+                placed.append((chapter, reached.driveSeconds, placement.timeText(reached)))
+            case .failure(let error):
+                content.unplaceable.append((chapter.title, error.description))
+            }
+        }
+        placed.sort { $0.seconds < $1.seconds }
+        let driveEnd = model.preview?.duration ?? placement.driveDuration
+        let minimum = YouTubeChapterList.minimumLength
+        for (index, entry) in placed.enumerated() {
+            let gaps = [
+                index > 0 ? entry.seconds - placed[index - 1].seconds : nil,
+                index + 1 < placed.count ? placed[index + 1].seconds - entry.seconds : nil,
+            ].compactMap { $0 }
+            let warning: String? =
+                if entry.seconds > driveEnd {
+                    "It starts after the drive ends, so the final video leaves it out."
+                } else if gaps.contains(where: { $0 < 0.05 }) {
+                    "It starts at the same moment as another chapter, so the final video "
+                        + "can\u{2019}t be rendered until one moves."
+                } else if gaps.contains(where: { $0 < minimum }) {
+                    "It\u{2019}s under \(Int(minimum)) s from the next or previous chapter, "
+                        + "and YouTube only shows chapters at least that long."
+                } else {
+                    nil
+                }
+            content.placed.append(
+                TimelineLaneItem(
+                    id: .chapter(entry.chapter.id), title: entry.chapter.title,
+                    detail: "Chapter \u{201C}\(entry.chapter.title)\u{201D}\nStarts at \(entry.caption)",
+                    start: entry.seconds, end: entry.seconds, keyTime: entry.seconds,
+                    warning: warning))
+        }
+        return content
     }
 
     /// Each route-map label as a point where the drive reaches it.

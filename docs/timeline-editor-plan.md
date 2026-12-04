@@ -1,6 +1,6 @@
 # Timeline editor: implementation plan
 
-Status: phases 0–5 done, plus a camera lane (notes below); a chapters lane is the remaining idea.
+Status: phases 0–5 done, plus camera, speed-limit (see `speed-limit-lane-plan.md`), and chapter lanes (notes below).
 
 Goal: replace typing lat/long into dialogs with a timeline view of the
 journey's video in Studio, with a lane per kind of location-based item.
@@ -362,6 +362,24 @@ reaches its end.
 - **Checked by a scripted run** against a copy of the database on journey
   3: moving the window and its end, each undone back to the original, and a
   drag across a join refused with the reason.
+
+## Chapters lane notes (2026-12-04)
+
+A Chapters lane, last on the timeline, shows each chapter as a point where
+the drive reaches its location, titled. It works like the route-map label
+lane: drag to move, Move to Playhead, double-click to edit, ⌫ to delete,
+and Add Chapter (header, lane menu, or double-click the lane) opens the
+chapter form with the playhead's location filled in. Moves go through
+`JourneyEditor` ("Move Chapter"), so they're undoable like the form's edits.
+
+Warnings on a chapter:
+- it starts after the drive ends (the final video leaves it out);
+- it starts at the same moment as another (the final render throws);
+- it's under `YouTubeChapterList.minimumLength` (10 s) from a neighbour, so
+  YouTube wouldn't show the chapters.
+
+Checked by a scripted drag and undo on journey 5 against a copy of the
+database.
 
 ## Decisions
 

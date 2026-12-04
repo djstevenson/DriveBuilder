@@ -7,6 +7,7 @@ enum TimelineItemID: Hashable {
     case annotation(Int64)
     case routeMapLabel(Int64)
     case cameraOverride(Int64)
+    case chapter(Int64)
     /// A speed-limit change, by the telemetry row the new limit starts at.
     case speedLimitChange(Int64)
 }
