@@ -18,6 +18,10 @@ given a different limit. Today this is done by hand in SQL.
   10 Hz row. Extraction refuses a journey that already has telemetry, so
   stored limits are never recalculated unless the telemetry is deleted and
   extracted again.
+- **Units:** limits are mph, but `telemetry.speed` (the car's actual speed)
+  is **km/h**; everywhere else, DriveBuilder works in mph. The speedo
+  converts with `SpeedoRenderer.mphPerKPH` before comparing speed with the
+  limit.
 - **Amount:** 9–43 changes per journey (2026-12-04). Missing values are rare;
   journey 6 has one 57-second stretch.
 - **Use:** only the speedo (`SpeedoRenderer`, via `DialRenderer.speedLimit`,
@@ -85,8 +89,9 @@ A `SpeedLimitProfile` (name to settle), loaded per journey alongside the
 placement and reloaded after edits:
 - the runs, with drive-time spans and the telemetry timestamps needed to
   write them;
-- a speed trace in drive seconds (mph), decimated to a few thousand points
-  for drawing;
+- a speed trace in drive seconds, **converted from the telemetry's km/h to
+  mph** with `SpeedoRenderer.mphPerKPH` (so it lines up with the limit
+  bands), decimated to a few thousand points for drawing;
 - the snapping and range logic for each edit above, testable against the
   A338 fixture.
 
@@ -114,7 +119,7 @@ out of date.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| 1. Package | Run query, range write, the profile (runs, trace, edit maths), telemetry↔drive time mapping, dials fingerprint | Tests on the A338 fixture: runs read back, each edit writes the expected range and its inverse restores it, cut-out stretches, fingerprint changes with limits |
+| 1. Package | Run query, range write, the profile (runs, trace, edit maths), telemetry↔drive time mapping, dials fingerprint | Tests on the A338 fixture: runs read back, the speed trace is in mph, each edit writes the expected range and its inverse restores it, cut-out stretches, fingerprint changes with limits |
 | 2. Read-only lane | Bands, markers, speed trace, playhead readout, jumping | Snapshot of journey 3 matches its 43 changes |
 | 3. Editing | Drag, set limit, add, delete, move to playhead, undo/redo | Scripted run against a database copy: each edit and its undo checked in the rows |
 | 4. Rendering check | Dials flagged out of date after an edit; quick-preview render shows the corrected limit | Verified on one journey |
