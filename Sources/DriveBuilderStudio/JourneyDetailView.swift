@@ -143,6 +143,11 @@ struct JourneyDetailView: View {
             editor.undoManager = undoManager
             editor.reload = { await reload($0) }
             editor.showFailure = { failure = $0 }
+            editor.reloadSpeedLimits = {
+                await timeline.loadSpeedLimits(
+                    journeyID: journey.id, databasePath: model.databasePath)
+                await loadRenderStates()
+            }
         }
         .task(id: ItemsLoadKey(journeyID: journey.id, outputsVersion: model.outputsVersion)) {
             await loadSegments()
@@ -307,6 +312,25 @@ struct JourneyDetailView: View {
                 isLast: edit.segment.id == segments.last?.id
             ) {
                 Task { await reload(.sources) }
+            }
+        case .addSpeedLimitChange(let seconds):
+            SpeedLimitChangeForm(
+                current: timeline.speedLimits?.limit(atDriveSeconds: seconds),
+                when: ClockTime.text(for: seconds)
+            ) { limit in
+                guard let profile = timeline.speedLimits else { return "The limits aren\u{2019}t loaded yet." }
+                switch profile.adding(limit, atDriveSeconds: seconds) {
+                case .success(let edit):
+                    do {
+                        try await editor.apply(edit, named: "Add Speed Limit Change")
+                    } catch {
+                        return String(describing: error)
+                    }
+                    await editor.reloadSpeedLimits()
+                    return nil
+                case .failure(let problem):
+                    return problem.description
+                }
             }
         case .movie(let url, let title):
             MoviePlayerView(url: url, title: title)

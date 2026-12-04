@@ -20,6 +20,9 @@ final class JourneyEditor {
     var reload: (JourneySection) async -> Void = { _ in }
     /// Reports an undo or redo that couldn't be made.
     var showFailure: (JourneyFailure) -> Void = { _ in }
+    /// Re-reads the journey's speed limits (and what's out of date) after
+    /// an undo or redo changes them.
+    var reloadSpeedLimits: () async -> Void = {}
 
     /// Each change waits for the one before it, so a quick run of undos
     /// reaches the database in order.
@@ -116,7 +119,47 @@ final class JourneyEditor {
         register(change)
     }
 
+    /// Makes `edit` to the journey's speed limits (see `SpeedLimitEdit`),
+    /// undoably: its undo is the same stretch set back.
+    func apply(_ edit: SpeedLimitEdit, named name: String) async throws {
+        try await enqueue { [databasePath] in
+            try await JourneyLibrary(databasePath: databasePath).apply(edit)
+        }
+        register(edit, named: name)
+    }
+
     // MARK: - Undo and redo
+
+    /// Lets the undo manager take speed-limit `edit` back.
+    private func register(_ edit: SpeedLimitEdit, named name: String) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated {
+                editor.revert(edit, named: name)
+            }
+        }
+        undoManager.setActionName(name)
+    }
+
+    /// Makes speed-limit `edit` in reverse, as `revert(_:)` does for items:
+    /// the way back registered at once, the database in turn.
+    private func revert(_ edit: SpeedLimitEdit, named name: String) {
+        let reverse = edit.reversed
+        register(reverse, named: name)
+        Task {
+            do {
+                try await enqueue { [databasePath] in
+                    try await JourneyLibrary(databasePath: databasePath).apply(reverse)
+                }
+            } catch {
+                showFailure(
+                    JourneyFailure(
+                        title: "Could not undo \u{201C}\(name)\u{201D}",
+                        message: String(describing: error)))
+            }
+            await reloadSpeedLimits()
+        }
+    }
 
     /// Lets the undo manager take `change` back.
     private func register(_ change: Change) {

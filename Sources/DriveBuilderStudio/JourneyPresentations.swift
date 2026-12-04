@@ -21,6 +21,8 @@ enum JourneySheet: Identifiable {
     case addCameraOverride(start: TrackLocation?, end: TrackLocation?)
     case editCameraOverride(CameraOverride)
     case editSegment(SegmentEdit)
+    /// Choosing the limit for a new speed-limit change at a drive time.
+    case addSpeedLimitChange(atDriveSeconds: Double)
     case movie(url: URL, title: String)
     case youtubeVideo(YouTubeVideoEdit)
 
@@ -36,6 +38,7 @@ enum JourneySheet: Identifiable {
             "add-camera-override-\(start?.text ?? "")-\(end?.text ?? "")"
         case .editCameraOverride(let cameraOverride): "camera-override-\(cameraOverride.id)"
         case .editSegment(let edit): "segment-\(edit.id)"
+        case .addSpeedLimitChange(let seconds): "add-speed-limit-change-\(seconds)"
         case .movie(let url, _): "movie-\(url.path(percentEncoded: false))"
         case .youtubeVideo(let edit): edit.id
         }

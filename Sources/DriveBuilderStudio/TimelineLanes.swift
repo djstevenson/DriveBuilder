@@ -70,6 +70,12 @@ struct TimelineActions {
     var drop: () -> Void = {}
     /// Adds an item to the lane with this id, at the playhead.
     var addAtPlayhead: (String) -> Void = { _ in }
+    /// Sets a speed-limit change's new limit.
+    var setLimit: (TimelineItemID, Int?) -> Void = { _, _ in }
+    /// Adds a speed-limit change to this limit at the playhead.
+    var addLimitChange: (Int?) -> Void = { _ in }
+    /// Sets the whole stretch of one limit at the playhead to this limit.
+    var setStretchLimit: (Int?) -> Void = { _ in }
 }
 
 /// A lane's items, and the ones it can't show because they can't be placed
@@ -410,10 +416,19 @@ struct TimelineLanes: View {
                 }
             )
             .contextMenu {
-                Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
-                    actions.addAtPlayhead(lane.id)
+                if lane.speedLimits != nil {
+                    Menu("Add Change at Playhead") {
+                        limitButtons { actions.addLimitChange($0) }
+                    }
+                    Menu("Set Limit at Playhead") {
+                        limitButtons { actions.setStretchLimit($0) }
+                    }
+                } else {
+                    Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
+                        actions.addAtPlayhead(lane.id)
+                    }
+                    .disabled(placement == nil)
                 }
-                .disabled(placement == nil)
             }
             .layoutValue(key: LaneLayout.FillsLane.self, value: true)
             ForEach(visible) { item in
@@ -459,28 +474,54 @@ struct TimelineLanes: View {
             }
         }
         .contextMenu {
-            Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
-            if item.isWindow {
-                Button("Start at Playhead", systemImage: "arrow.right.to.line") {
-                    actions.moveToPlayhead(item.id, .start)
+            if lane.speedLimits != nil {
+                Menu("Set Limit") {
+                    limitButtons { actions.setLimit(item.id, $0) }
                 }
-                .disabled(placement == nil)
-                Button("End at Playhead", systemImage: "arrow.left.to.line") {
-                    actions.moveToPlayhead(item.id, .end)
-                }
-                .disabled(placement == nil)
-            } else {
                 Button("Move to Playhead", systemImage: "arrow.right.to.line") {
                     actions.moveToPlayhead(item.id, .whole)
                 }
-                .disabled(placement == nil)
-            }
-            Divider()
-            Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
-                actions.delete(item.id)
+                Divider()
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    actions.delete(item.id)
+                }
+            } else {
+                itemMenu(item)
             }
         }
         .positioned(at: TimelineItemView.origin(of: item, in: viewport))
+    }
+
+    /// A button per limit that can be set, and one for none known.
+    @ViewBuilder private func limitButtons(_ choose: @escaping (Int?) -> Void) -> some View {
+        ForEach(SpeedLimitProfile.allowedLimits, id: \.self) { limit in
+            Button("\(limit) mph") { choose(limit) }
+        }
+        Button("No Limit Known") { choose(nil) }
+    }
+
+    /// The context menu of an item on any lane but speed limits.
+    @ViewBuilder private func itemMenu(_ item: TimelineLaneItem) -> some View {
+        Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
+        if item.isWindow {
+            Button("Start at Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id, .start)
+            }
+            .disabled(placement == nil)
+            Button("End at Playhead", systemImage: "arrow.left.to.line") {
+                actions.moveToPlayhead(item.id, .end)
+            }
+            .disabled(placement == nil)
+        } else {
+            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id, .whole)
+            }
+            .disabled(placement == nil)
+        }
+        Divider()
+        Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
+            actions.delete(item.id)
+        }
     }
 
     /// A strip at one end of a window, for dragging just that end.
@@ -522,11 +563,8 @@ struct TimelineLanes: View {
             let item = lane.content.placed.first(where: { $0.id == drag.id })
         else { return nil }
         switch drag.landing?.result {
-        case .success(let drops):
-            return (
-                item.dragged(drag.part, to: drops.map(\.placement.driveSeconds)),
-                dragProblem == nil
-            )
+        case .success(let landed):
+            return (item.dragged(drag.part, to: landed.times), dragProblem == nil)
         case .failure:
             let shift = drag.landing?.shift ?? drag.shift
             return (item.dragged(drag.part, to: drag.originals.map { $0 + shift }), false)

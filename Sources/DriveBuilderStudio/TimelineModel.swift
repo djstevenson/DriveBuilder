@@ -80,13 +80,26 @@ final class TimelineModel {
         var proposedKeyTime: Double { originals[0] + shift }
     }
 
-    /// Where a dragged item's moved locations would land if dropped after
-    /// `shift`: stored as locations, each lands when the drive passes it
-    /// (see `JourneyPlacement.drop(atDriveSeconds:)`), in `Drag.originals`
-    /// order - or why one can't be dropped there.
+    /// Where a dragged item would land if dropped after `shift`, or why it
+    /// can't be dropped there.
     struct Landing {
         let shift: Double
-        let result: Result<[JourneyPlacement.Drop], DropFailure>
+        let result: Result<Landed, DropFailure>
+    }
+
+    /// Where a dragged item lands, and what to save to put it there.
+    struct Landed {
+        /// Drive seconds each moved part lands at, in `Drag.originals` order.
+        let times: [Double]
+        /// For items stored by location: the locations to store, in the same
+        /// order. Each lands when the drive passes it (see
+        /// `JourneyPlacement.drop(atDriveSeconds:)`).
+        var locations: [TrackLocation] = []
+        /// For a speed-limit change: the edit that moves it there; nil if it
+        /// doesn't move.
+        var speedLimitEdit: SpeedLimitEdit?
+        /// Why it lands somewhere other than the pointer, if it does.
+        var note: String?
     }
 
     struct DropFailure: Error {
@@ -258,12 +271,14 @@ final class TimelineModel {
     /// Follows a drag of `part` of `id`, whose moved locations were at
     /// `originals` (drive seconds), by `shift` seconds: the player shows
     /// where the first now is, and where they'd all land is worked out in
-    /// the background.
+    /// the background - by location for most items, on the telemetry's own
+    /// samples for a speed-limit change.
     func drag(
         _ id: TimelineItemID, part: TimelineDragPart, from originals: [Double],
         by shift: Double, on placement: JourneyPlacement
     ) {
-        guard let preview, let first = originals.first else { return }
+        guard let preview, let first = originals.first, let target = dragTarget(id, placement)
+        else { return }
         if drag?.id != id || drag?.part != part {
             pause()
             drag = Drag(id: id, part: part, originals: originals, shift: shift)
@@ -279,7 +294,7 @@ final class TimelineModel {
             while let shift = pendingLanding, let drag {
                 pendingLanding = nil
                 let landing = await Self.landing(
-                    of: drag.originals, by: shift, on: placement, duration: preview.duration)
+                    of: drag.originals, by: shift, on: target, duration: preview.duration)
                 self.drag?.landing = landing
             }
             pendingLanding = nil
@@ -292,11 +307,29 @@ final class TimelineModel {
     /// ghost) until `endDrag()`, so the item doesn't jump back while the
     /// move is saved.
     func dropLanding(on placement: JourneyPlacement) async -> Landing? {
-        guard let drag, let preview else { return nil }
+        guard let drag, let preview, let target = dragTarget(drag.id, placement) else {
+            return nil
+        }
         let landing = await Self.landing(
-            of: drag.originals, by: drag.shift, on: placement, duration: preview.duration)
+            of: drag.originals, by: drag.shift, on: target, duration: preview.duration)
         self.drag?.landing = landing
         return landing
+    }
+
+    /// What a drag of `id` lands on.
+    private enum DragTarget: Sendable {
+        /// Items stored by location: placed on the drive.
+        case located(JourneyPlacement)
+        /// A speed-limit change: kept on the telemetry's samples, between
+        /// its neighbours.
+        case speedLimit(SpeedLimitProfile, SpeedLimitProfile.Change)
+    }
+
+    private func dragTarget(_ id: TimelineItemID, _ placement: JourneyPlacement) -> DragTarget? {
+        guard case .speedLimitChange(let row) = id else { return .located(placement) }
+        guard let speedLimits, let change = speedLimits.changes.first(where: { $0.id == row })
+        else { return nil }
+        return .speedLimit(speedLimits, change)
     }
 
     func endDrag() {
@@ -308,31 +341,61 @@ final class TimelineModel {
     /// build, too long to do on every pointer move.
     @concurrent
     private static func landing(
-        of originals: [Double], by shift: Double, on placement: JourneyPlacement,
-        duration: Double
+        of originals: [Double], by shift: Double, on target: DragTarget, duration: Double
     ) async -> Landing {
-        var drops: [JourneyPlacement.Drop] = []
-        for original in originals {
-            let seconds = min(max(original + shift, 0), duration)
-            switch placement.drop(atDriveSeconds: seconds) {
-            case .success(let drop):
-                drops.append(drop)
-            case .failure(.ambiguous):
+        switch target {
+        case .located(let placement):
+            var times: [Double] = []
+            var locations: [TrackLocation] = []
+            for original in originals {
+                let seconds = min(max(original + shift, 0), duration)
+                switch placement.drop(atDriveSeconds: seconds) {
+                case .success(let drop):
+                    times.append(drop.placement.driveSeconds)
+                    locations.append(drop.location)
+                case .failure(.ambiguous):
+                    return Landing(
+                        shift: shift,
+                        result: .failure(
+                            DropFailure(
+                                reason: "The drive passes here more than once, so it "
+                                    + "can\u{2019}t be pinned down. Drop it a little further "
+                                    + "along.")))
+                case .failure(let error):
+                    return Landing(
+                        shift: shift, result: .failure(DropFailure(reason: error.description)))
+                case nil:
+                    return Landing(
+                        shift: shift,
+                        result: .failure(DropFailure(reason: "That\u{2019}s off the recorded track.")))
+                }
+            }
+            // More than a frame short of the pointer: the car was stopped.
+            let snapsBack = (originals[0] + shift) - times[0] > 1 / 30.0
+            return Landing(
+                shift: shift,
+                result: .success(
+                    Landed(
+                        times: times, locations: locations,
+                        note: snapsBack ? "where the car arrived, as it was stopped here" : nil)))
+        case .speedLimit(let profile, let change):
+            let asked = originals[0] + shift
+            switch profile.moving(change, toDriveSeconds: asked) {
+            case .success(let moved):
+                // More than a sample from the pointer: kept from passing a
+                // neighbouring change.
+                let kept = abs(moved.landsAt - asked) > 0.15
                 return Landing(
                     shift: shift,
-                    result: .failure(
-                        DropFailure(
-                            reason: "The drive passes here more than once, so it can\u{2019}t "
-                                + "be pinned down. Drop it a little further along.")))
-            case .failure(let error):
-                return Landing(shift: shift, result: .failure(DropFailure(reason: error.description)))
-            case nil:
+                    result: .success(
+                        Landed(
+                            times: [moved.landsAt], speedLimitEdit: moved.edit,
+                            note: kept ? "kept between its neighbouring changes" : nil)))
+            case .failure(let problem):
                 return Landing(
-                    shift: shift,
-                    result: .failure(DropFailure(reason: "That\u{2019}s off the recorded track.")))
+                    shift: shift, result: .failure(DropFailure(reason: problem.description)))
             }
         }
-        return Landing(shift: shift, result: .success(drops))
     }
 
     // MARK: - Zoom

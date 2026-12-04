@@ -237,7 +237,8 @@ struct TimelineSection: View {
     private var actions: TimelineActions {
         TimelineActions(
             edit: edit, delete: delete, moveToPlayhead: moveToPlayhead, drop: drop,
-            addAtPlayhead: add(toLane:))
+            addAtPlayhead: add(toLane:), setLimit: setLimit, addLimitChange: addLimitChange,
+            setStretchLimit: setStretchLimit)
     }
 
     private func edit(_ id: TimelineItemID) {
@@ -255,7 +256,7 @@ struct TimelineSection: View {
                 presenter.showSheet(.editCameraOverride(cameraOverride))
             }
         case .speedLimitChange:
-            // Edited from its context menu instead (phase 3).
+            // Its limit is set from its context menu instead.
             break
         }
     }
@@ -275,7 +276,11 @@ struct TimelineSection: View {
                 presenter.confirmDeletion(.cameraOverride(cameraOverride))
             }
         case .speedLimitChange:
-            break
+            // No confirmation: it's one undo away, as a drag would be.
+            guard let profile = model.speedLimits, let change = speedLimitChange(id),
+                let edit = profile.deleting(change)
+            else { return }
+            Task { await apply(edit, named: "Delete Speed Limit Change", selecting: nil) }
         }
     }
 
@@ -295,6 +300,8 @@ struct TimelineSection: View {
             let later = placement?.location(
                 atDriveSeconds: model.playheadSeconds + Self.newCameraWindowSeconds)
             presenter.showSheet(.addCameraOverride(start: here, end: later))
+        case "speed-limits":
+            presenter.showSheet(.addSpeedLimitChange(atDriveSeconds: model.playheadSeconds))
         default:
             presenter.showSheet(.addRouteMapLabel(at: here))
         }
@@ -304,6 +311,23 @@ struct TimelineSection: View {
     /// wherever the drive is at the playhead: for putting it on an exact
     /// frame, stepped to first.
     private func moveToPlayhead(_ id: TimelineItemID, part: TimelineDragPart) {
+        if case .speedLimitChange = id {
+            guard let profile = model.speedLimits, let change = speedLimitChange(id) else {
+                return
+            }
+            switch profile.moving(change, toDriveSeconds: model.playheadSeconds) {
+            case .success(let moved):
+                guard let edit = moved.edit else { return }
+                Task {
+                    await apply(edit, named: "Move Speed Limit Change", selecting: moved.landsAt)
+                }
+            case .failure(let problem):
+                presenter.showFailure(
+                    JourneyFailure(
+                        title: "Can\u{2019}t move it here", message: problem.description))
+            }
+            return
+        }
         guard let placement else { return }
         let failure: String
         switch placement.drop(atDriveSeconds: model.playheadSeconds) {
@@ -338,24 +362,27 @@ struct TimelineSection: View {
         Task {
             defer { model.endDrag() }
             guard let drag = model.drag, let landing = await model.dropLanding(on: placement),
-                case .success(let drops) = landing.result,
-                windowProblem(
-                    drag.id, part: drag.part, landingAt: drops.map(\.placement.driveSeconds))
-                    == nil
+                case .success(let landed) = landing.result,
+                windowProblem(drag.id, part: drag.part, landingAt: landed.times) == nil
             else { return }
-            await move(drag.id, part: drag.part, to: drops.map(\.location))
-            model.seek(to: drops[0].placement.driveSeconds)
+            if case .speedLimitChange = drag.id {
+                if let edit = landed.speedLimitEdit {
+                    await apply(edit, named: "Move Speed Limit Change", selecting: landed.times[0])
+                }
+                return
+            }
+            await move(drag.id, part: drag.part, to: landed.locations)
+            model.seek(to: landed.times[0])
         }
     }
 
     /// Why the drag under way would break its lane's rules where it's
     /// landing, if it would: only camera windows have rules to break.
     private var dragProblem: String? {
-        guard let drag = model.drag, case .success(let drops)? = drag.landing?.result else {
+        guard let drag = model.drag, case .success(let landed)? = drag.landing?.result else {
             return nil
         }
-        return windowProblem(
-            drag.id, part: drag.part, landingAt: drops.map(\.placement.driveSeconds))
+        return windowProblem(drag.id, part: drag.part, landingAt: landed.times)
     }
 
     /// Why moving `part` of camera window `id` so its moved ends land at
@@ -433,6 +460,77 @@ struct TimelineSection: View {
             presenter.showFailure(
                 JourneyFailure(title: "Could not move it", message: String(describing: error)))
         }
+    }
+
+    // MARK: - Speed limits
+
+    /// The speed-limit change `id` names, as the lane last read it.
+    private func speedLimitChange(_ id: TimelineItemID) -> SpeedLimitProfile.Change? {
+        guard case .speedLimitChange(let row) = id else { return nil }
+        return model.speedLimits?.changes.first { $0.id == row }
+    }
+
+    private func setLimit(_ id: TimelineItemID, to limit: Int?) {
+        guard let profile = model.speedLimits, let change = speedLimitChange(id),
+            let edit = profile.setting(limit, for: change)
+        else { return }
+        Task { await apply(edit, named: "Set Speed Limit", selecting: change.driveSeconds) }
+    }
+
+    private func addLimitChange(_ limit: Int?) {
+        guard let profile = model.speedLimits else { return }
+        let seconds = model.playheadSeconds
+        report(profile.adding(limit, atDriveSeconds: seconds), named: "Add Speed Limit Change") {
+            edit in
+            await apply(edit, named: "Add Speed Limit Change", selecting: seconds)
+        }
+    }
+
+    private func setStretchLimit(_ limit: Int?) {
+        guard let profile = model.speedLimits else { return }
+        report(
+            profile.setting(limit, forRunAtDriveSeconds: model.playheadSeconds),
+            named: "Set Speed Limit"
+        ) { edit in
+            await apply(edit, named: "Set Speed Limit", selecting: nil)
+        }
+    }
+
+    /// Makes the edit `result` holds, or says why there isn't one.
+    private func report(
+        _ result: Result<SpeedLimitEdit, SpeedLimitProfile.EditProblem>, named name: String,
+        _ make: @escaping (SpeedLimitEdit) async -> Void
+    ) {
+        switch result {
+        case .success(let edit):
+            Task { await make(edit) }
+        case .failure(let problem):
+            presenter.showFailure(
+                JourneyFailure(title: "Can\u{2019}t \(name.lowercased())", message: problem.description))
+        }
+    }
+
+    /// Makes speed-limit `edit` undoably, re-reads the limits, and selects
+    /// the change now at `seconds`, if there is one there (a moved change
+    /// starts at a different row, so has a new id).
+    private func apply(_ edit: SpeedLimitEdit, named name: String, selecting seconds: Double?)
+        async
+    {
+        do {
+            try await editor.apply(edit, named: name)
+        } catch {
+            presenter.showFailure(
+                JourneyFailure(
+                    title: "Could not change the speed limit",
+                    message: String(describing: error)))
+        }
+        await editor.reloadSpeedLimits()
+        guard let seconds,
+            let change = model.speedLimits?.changes.first(where: {
+                abs(($0.driveSeconds ?? .infinity) - seconds) < 0.11
+            })
+        else { return }
+        model.selection = .speedLimitChange(change.id)
     }
 
     // MARK: - Lane contents
@@ -661,13 +759,10 @@ private struct TimelineTransportBar: View {
                 .foregroundStyle(.red)
                 .lineLimit(2)
                 .accessibilityIdentifier("timeline-drag-status")
-        case .success(let drops):
-            let lands = drops[0].placement.driveSeconds
-            // More than a frame short of the pointer: the car was stopped.
-            let snapsBack = drag.proposedKeyTime - lands > 1 / 30.0
+        case .success(let landed):
             Text(
-                "Lands at \(timecode(lands))"
-                    + (snapsBack ? " \u{2013} where the car arrived, as it was stopped here" : ""))
+                "Lands at \(timecode(landed.times[0]))"
+                    + (landed.note.map { " \u{2013} \($0)" } ?? ""))
                 .font(.appCaption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("timeline-drag-status")
