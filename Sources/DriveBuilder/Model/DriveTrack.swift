@@ -53,6 +53,10 @@ struct DriveTrack: Sendable {
         drive.location(atSeconds: driveSeconds)
     }
 
+    /// Drive seconds at which the recording ends, run-out included; nil
+    /// for an empty track.
+    var recordingEndSeconds: Double? { drive.endSeconds }
+
     private func wholeTrackPasses(_ location: TrackLocation) -> Bool {
         do {
             _ = try wholeTrack.locate(location)

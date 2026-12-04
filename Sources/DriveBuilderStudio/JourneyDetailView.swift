@@ -22,6 +22,7 @@ private struct PlacementLoadKey: Equatable {
 enum JourneySection: String, CaseIterable, Identifiable {
     case clips
     case sources
+    case timeline
     case annotations
     case routeMapLabels
     case chapters
@@ -34,6 +35,7 @@ enum JourneySection: String, CaseIterable, Identifiable {
         switch self {
         case .clips: "Clips"
         case .sources: "Sources"
+        case .timeline: "Timeline"
         case .annotations: "Annotations"
         case .routeMapLabels: "Route Map Labels"
         case .chapters: "Chapters"
@@ -46,6 +48,7 @@ enum JourneySection: String, CaseIterable, Identifiable {
         switch self {
         case .clips: "film.stack"
         case .sources: "video"
+        case .timeline: "timeline.selection"
         case .annotations: "text.bubble"
         case .routeMapLabels: "tag"
         case .chapters: "bookmark"
@@ -82,6 +85,13 @@ struct JourneyDetailView: View {
     /// joined (see `placementError`).
     @State private var placement: JourneyPlacement?
     @State private var placementError: String?
+    /// The Timeline section's player and playhead, kept while other
+    /// sections show.
+    @State private var timeline = TimelineModel()
+    /// Makes changes to annotations and route-map labels undoably, with
+    /// this window's undo manager.
+    @State private var editor = JourneyEditor()
+    @Environment(\.undoManager) private var undoManager
     /// Each output's state, keyed by `RenderComponent.id`; re-read whenever
     /// an output or anything it's rendered from changes.
     @State private var renderStates: [String: RenderState] = [:]
@@ -127,6 +137,12 @@ struct JourneyDetailView: View {
                 JourneyPresenter(
                     showSheet: { sheet = $0 }, confirmDeletion: { deletion = $0 },
                     showFailure: { failure = $0 }))
+        }
+        .onChange(of: undoManager, initial: true) { _, undoManager in
+            editor.databasePath = model.databasePath
+            editor.undoManager = undoManager
+            editor.reload = { await reload($0) }
+            editor.showFailure = { failure = $0 }
         }
         .task(id: ItemsLoadKey(journeyID: journey.id, outputsVersion: model.outputsVersion)) {
             await loadSegments()
@@ -212,6 +228,11 @@ struct JourneyDetailView: View {
             SourcesSection(
                 journey: journey, segments: segments, placementError: placementError,
                 reload: { await reload(.sources) })
+        case .timeline:
+            TimelineSection(
+                model: timeline, journey: journey, segments: segments, annotations: annotations,
+                routeMapLabels: routeMapLabels, placement: placement,
+                editor: editor)
         case .annotations:
             AnnotationsSection(journey: journey, annotations: annotations, placement: placement)
         case .routeMapLabels:
@@ -231,23 +252,29 @@ struct JourneyDetailView: View {
     private func sheetContent(_ sheet: JourneySheet) -> some View {
         let path = model.databasePath
         switch sheet {
-        case .addAnnotation:
-            AnnotationForm(journey: journey, databasePath: path, placement: placement) {
+        case .addAnnotation(let location):
+            AnnotationForm(
+                journey: journey, editor: editor, initialLocation: location,
+                placement: placement
+            ) {
                 Task { await reload(.annotations) }
             }
         case .editAnnotation(let annotation):
             AnnotationForm(
-                journey: journey, databasePath: path, annotation: annotation, placement: placement
+                journey: journey, editor: editor, annotation: annotation, placement: placement
             ) {
                 Task { await reload(.annotations) }
             }
-        case .addRouteMapLabel:
-            RouteMapLabelForm(journey: journey, databasePath: path, placement: placement) {
+        case .addRouteMapLabel(let location):
+            RouteMapLabelForm(
+                journey: journey, editor: editor, initialLocation: location,
+                placement: placement
+            ) {
                 Task { await reload(.routeMapLabels) }
             }
         case .editRouteMapLabel(let label):
             RouteMapLabelForm(
-                journey: journey, databasePath: path, label: label, placement: placement
+                journey: journey, editor: editor, label: label, placement: placement
             ) {
                 Task { await reload(.routeMapLabels) }
             }
@@ -294,10 +321,12 @@ struct JourneyDetailView: View {
         do {
             switch deletion {
             case .annotation(let annotation):
-                try await library.deleteAnnotation(id: annotation.id)
+                try await editor.delete(
+                    id: annotation.id, .init(annotation), named: "Delete Annotation")
                 await reload(.annotations)
             case .routeMapLabel(let label):
-                try await library.deleteRouteMapLabel(id: label.id)
+                try await editor.delete(
+                    id: label.id, .init(label), named: "Delete Route Map Label")
                 await reload(.routeMapLabels)
             case .chapter(let chapter):
                 try await library.deleteChapter(id: chapter.id)
@@ -318,7 +347,7 @@ struct JourneyDetailView: View {
     /// that depend on them.
     private func reload(_ section: JourneySection) async {
         switch section {
-        case .clips: break
+        case .clips, .timeline: break
         case .sources: await loadSegments()
         case .annotations: await loadAnnotations()
         case .routeMapLabels: await loadRouteMapLabels()
@@ -338,6 +367,8 @@ struct JourneyDetailView: View {
         switch section {
         case .clips:
             return renderedBadge(RenderComponent.standardComponents)
+        case .timeline:
+            return nil
         case .sources:
             if placementError != nil { return Text("\u{26A0}\u{FE0E}") }
             return segments.count > 1 ? Text("\(segments.count)") : nil

@@ -8,6 +8,8 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
     case journeyNotFound(journeyID: Int64)
     case telemetryNotFound(journeyID: Int64)
     case duplicateAnnotation(video: String)
+    /// Restoring a deleted row under its old id found the id taken.
+    case rowExists(table: String, id: Int64)
     case duplicateJourney(source: String)
     case telemetryAlreadyStored(journeyID: Int64)
 
@@ -25,6 +27,8 @@ enum TelemetryStoreError: Error, CustomStringConvertible {
             "Telemetry not found: journey \(journeyID) exists but has no telemetry data"
         case .duplicateAnnotation(let video):
             "An annotation named \"\(video)\" already exists for this journey"
+        case .rowExists(let table, let id):
+            "Row \(id) of \(table) is already in use, so the deleted row can't be put back"
         case .duplicateJourney(let source):
             "A journey with source directory \"\(source)\" already exists"
         case .telemetryAlreadyStored(let journeyID):
@@ -167,12 +171,15 @@ struct TelemetryStore {
         return labels
     }
 
-    /// Inserts one route-map label for `journeyID`. A nil `distance` is
-    /// stored as NULL, meaning the renderer's default gap.
+    /// Inserts one route-map label for `journeyID`, returning its id. A nil
+    /// `distance` is stored as NULL, meaning the renderer's default gap. An
+    /// `id` puts back a deleted label as it was (for undo); nil takes the
+    /// next free one.
+    @discardableResult
     func insertRouteMapLabel(
         journeyID: Int64, revealLocation: TrackLocation, title: String, subtitle: String,
-        location: RouteMapLabel.Location, distance: Double?
-    ) throws {
+        location: RouteMapLabel.Location, distance: Double?, id: Int64? = nil
+    ) throws -> Int64 {
         let database = try open(flags: SQLITE_OPEN_READWRITE)
         defer { sqlite3_close(database) }
 
@@ -182,8 +189,8 @@ struct TelemetryStore {
                 database,
                 """
                 INSERT INTO route_map_labels
-                    (journey_id, latitude, longitude, title, subtitle, location, distance)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (journey_id, latitude, longitude, title, subtitle, location, distance, id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 -1, &statement, nil)
                 == SQLITE_OK
@@ -202,10 +209,15 @@ struct TelemetryStore {
         } else {
             sqlite3_bind_null(statement, 7)
         }
+        Self.bind(id, to: statement, at: 8)
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
+            if let id, sqlite3_extended_errcode(database) == Self.constraintPrimaryKey {
+                throw TelemetryStoreError.rowExists(table: "route_map_labels", id: id)
+            }
             throw TelemetryStoreError.queryFailed(message: Self.lastErrorMessage(database))
         }
+        return sqlite3_last_insert_rowid(database)
     }
 
     /// Rewrites one route-map label's fields.
@@ -403,10 +415,13 @@ struct TelemetryStore {
     /// Inserts one annotation banner for `journeyID`. `video` must be
     /// unique within the journey — it names the output movie — so a
     /// duplicate throws `duplicateAnnotation` rather than a raw SQLite
-    /// constraint message.
+    /// constraint message. Returns the new row's id. An `id` puts back a
+    /// deleted annotation as it was (for undo); nil takes the next free one.
+    @discardableResult
     func insertAnnotation(
-        journeyID: Int64, video: String, text: String, endLocation: TrackLocation
-    ) throws {
+        journeyID: Int64, video: String, text: String, endLocation: TrackLocation,
+        id: Int64? = nil
+    ) throws -> Int64 {
         let database = try open(flags: SQLITE_OPEN_READWRITE)
         defer { sqlite3_close(database) }
 
@@ -415,8 +430,8 @@ struct TelemetryStore {
             sqlite3_prepare_v2(
                 database,
                 """
-                INSERT INTO annotations (journey_id, video, text, latitude, longitude)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO annotations (journey_id, video, text, latitude, longitude, id)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 -1, &statement, nil)
                 == SQLITE_OK
@@ -429,17 +444,23 @@ struct TelemetryStore {
         sqlite3_bind_text(statement, 2, video, -1, Self.transient)
         sqlite3_bind_text(statement, 3, text, -1, Self.transient)
         Self.bind(endLocation, to: statement, at: 4)
+        Self.bind(id, to: statement, at: 6)
 
         let result = sqlite3_step(statement)
         guard result == SQLITE_DONE else {
-            // The only constraint reachable here is UNIQUE (journey_id,
+            // The constraints reachable here are the primary key, when
+            // putting back a row under its old id, and UNIQUE (journey_id,
             // video): every column is bound, and foreign keys aren't
             // enforced without PRAGMA foreign_keys.
+            if let id, sqlite3_extended_errcode(database) == Self.constraintPrimaryKey {
+                throw TelemetryStoreError.rowExists(table: "annotations", id: id)
+            }
             if result == SQLITE_CONSTRAINT {
                 throw TelemetryStoreError.duplicateAnnotation(video: video)
             }
             throw TelemetryStoreError.queryFailed(message: Self.lastErrorMessage(database))
         }
+        return sqlite3_last_insert_rowid(database)
     }
 
     /// Rewrites one annotation's fields. Like inserting, the new `video`
@@ -849,6 +870,18 @@ struct TelemetryStore {
     }
 
     /// Binds `value` to parameter `index`, or NULL for nil.
+    /// SQLite's `SQLITE_CONSTRAINT_PRIMARYKEY` extended result code, a C
+    /// macro expression Swift doesn't import.
+    private static let constraintPrimaryKey = SQLITE_CONSTRAINT | (6 << 8)
+
+    private static func bind(_ value: Int64?, to statement: OpaquePointer?, at index: Int32) {
+        if let value {
+            sqlite3_bind_int64(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
+    }
+
     private static func bind(_ value: Double?, to statement: OpaquePointer?, at index: Int32) {
         if let value {
             sqlite3_bind_double(statement, index, value)

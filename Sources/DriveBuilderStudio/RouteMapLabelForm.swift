@@ -8,7 +8,8 @@ struct RouteMapLabelForm: View {
     @Environment(\.dismiss) private var dismiss
 
     let journey: JourneySummary
-    let databasePath: String
+    /// Saves the label, undoably.
+    let editor: JourneyEditor
     /// The label being edited; nil means the form creates a new one.
     let label: RouteMapLabel?
     /// The journey's track, to show when the sign appears; nil while
@@ -26,18 +27,22 @@ struct RouteMapLabelForm: View {
     @State private var isSaving = false
     @State private var saveError: String?
 
+    /// `initialLocation` fills in a new label's reveal location (the
+    /// timeline's playhead, say).
     init(
-        journey: JourneySummary, databasePath: String, label: RouteMapLabel? = nil,
-        placement: JourneyPlacement?, onSave: @escaping () -> Void
+        journey: JourneySummary, editor: JourneyEditor, label: RouteMapLabel? = nil,
+        initialLocation: TrackLocation? = nil, placement: JourneyPlacement?,
+        onSave: @escaping () -> Void
     ) {
         self.journey = journey
-        self.databasePath = databasePath
+        self.editor = editor
         self.label = label
         self.placement = placement
         self.onSave = onSave
         _title = State(initialValue: label?.title ?? "")
         _subtitle = State(initialValue: label?.subtitle ?? "")
-        _locationText = State(initialValue: label?.revealLocation.text ?? "")
+        _locationText = State(
+            initialValue: (label?.revealLocation ?? initialLocation)?.text ?? "")
         _location = State(initialValue: label?.location ?? .e)
         _distanceText = State(initialValue: label?.distance.map { String($0) } ?? "")
     }
@@ -119,17 +124,15 @@ struct RouteMapLabelForm: View {
         let subtitle = subtitle.trimmingCharacters(in: .whitespaces)
         Task {
             do {
-                let library = JourneyLibrary(databasePath: databasePath)
+                let record = JourneyEditor.Record.routeMapLabel(
+                    journeyID: journey.id, revealLocation: revealLocation, title: title,
+                    subtitle: subtitle, location: location, distance: distance)
                 if let label {
-                    try await library.updateRouteMapLabel(
-                        id: label.id, revealLocation: revealLocation, title: title,
-                        subtitle: subtitle,
-                        location: location, distance: distance)
+                    try await editor.update(
+                        id: label.id, from: .init(label), to: record,
+                        named: "Edit Route Map Label")
                 } else {
-                    try await library.addRouteMapLabel(
-                        journeyID: journey.id, revealLocation: revealLocation, title: title,
-                        subtitle: subtitle,
-                        location: location, distance: distance)
+                    try await editor.add(record, named: "Add Route Map Label")
                 }
                 onSave()
                 dismiss()

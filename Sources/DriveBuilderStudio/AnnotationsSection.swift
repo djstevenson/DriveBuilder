@@ -28,7 +28,7 @@ struct AnnotationsSection: View {
             }
             .disabled(model.isRendering || annotations.isEmpty)
             Button("Add Annotation", systemImage: "plus") {
-                presenter.showSheet(.addAnnotation)
+                presenter.showSheet(.addAnnotation(at: nil))
             }
         } content: {
             List(sortedAnnotations) { annotation in

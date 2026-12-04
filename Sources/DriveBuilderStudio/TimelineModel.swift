@@ -1,0 +1,361 @@
+import AVFoundation
+import DriveBuilder
+import Observation
+
+/// Something on one of the timeline's lanes.
+enum TimelineItemID: Hashable {
+    case annotation(Int64)
+    case routeMapLabel(Int64)
+}
+
+/// The journey window's timeline: its drive preview's player, the
+/// playhead, the visible stretch, and what's selected. Lives as long as the
+/// window, so leaving the Timeline section and coming back keeps the
+/// playhead and zoom.
+@Observable
+@MainActor
+final class TimelineModel {
+    enum Load {
+        case idle
+        case loading
+        case loaded(DrivePreview)
+        case failed(String)
+    }
+
+    private(set) var load = Load.idle
+    /// Thumbnails of the preview's footage, for the footage row.
+    let filmstrip = Filmstrip()
+    let player = AVPlayer()
+    /// Drive seconds at the playhead. Follows a seek at once, rather than
+    /// when the player catches up, so the playhead tracks the pointer.
+    private(set) var playheadSeconds = 0.0
+    private(set) var isPlaying = false
+    /// Nil until the preview's loaded and the lanes have been laid out.
+    var viewport: TimelineViewport?
+    var selection: TimelineItemID?
+    /// The item being dragged along its lane, if any.
+    private(set) var drag: Drag?
+
+    /// What the preview was built from: reloads only when that changes.
+    private var loadedKey: PreviewKey?
+    /// The latest seek asked for while one is under way; it replaces any
+    /// earlier one still waiting, so a drag only ever chases the pointer.
+    private var pendingSeek: Double?
+    private var isSeeking = false
+    private var timeObserver: Any?
+    /// The latest key time a drag needs a landing worked out for, while
+    /// one is being worked out (as with seeks, only the latest waits).
+    private var pendingLanding: Double?
+    private var isLanding = false
+
+    /// An item being dragged along its lane.
+    struct Drag {
+        let id: TimelineItemID
+        /// The item's key time (see `TimelineLaneItem.keyTime`) before the
+        /// drag.
+        let originalKeyTime: Double
+        /// Where the pointer has the key time now.
+        var proposedKeyTime: Double
+        /// Where the item would land, worked out for `proposedKeyTime` or,
+        /// while that's under way, a recent one; nil until the first.
+        var landing: Landing?
+    }
+
+    /// Where a dragged item would land if dropped at `keyTime`: stored as
+    /// a location, it lands when the drive passes that (see
+    /// `JourneyPlacement.drop(atDriveSeconds:)`), or can't be dropped there.
+    struct Landing {
+        let keyTime: Double
+        let result: Result<JourneyPlacement.Drop, DropFailure>
+    }
+
+    struct DropFailure: Error {
+        let reason: String
+    }
+
+    struct PreviewKey: Equatable {
+        let journeyID: Int64
+        let segments: [JourneySegment]
+    }
+
+    init() {
+        player.actionAtItemEnd = .pause
+    }
+
+    var preview: DrivePreview? {
+        if case .loaded(let preview) = load { preview }
+        else { nil }
+    }
+
+    // MARK: - Loading
+
+    /// Builds the drive preview, unless it's already built from the same
+    /// segments.
+    func loadPreview(journeyID: Int64, segments: [JourneySegment], databasePath: String) async {
+        let key = PreviewKey(journeyID: journeyID, segments: segments)
+        guard key != loadedKey else { return }
+        loadedKey = key
+        pause()
+        load = .loading
+        do {
+            let preview = try await JourneyLibrary(databasePath: databasePath)
+                .drivePreview(journeyID: journeyID)
+            guard loadedKey == key else { return }
+            player.replaceCurrentItem(with: AVPlayerItem(asset: preview.asset))
+            load = .loaded(preview)
+            filmstrip.reset(asset: preview.asset)
+            observeTime()
+            // A rebuilt preview keeps the playhead where it was, if the
+            // drive still reaches it.
+            let playhead = min(playheadSeconds, preview.duration)
+            if var viewport {
+                viewport = TimelineViewport(
+                    duration: preview.duration, width: viewport.width,
+                    framesPerSecond: preview.framesPerSecond)
+                self.viewport = viewport
+            }
+            seek(to: playhead)
+        } catch {
+            guard loadedKey == key else { return }
+            player.replaceCurrentItem(with: nil)
+            load = .failed(String(describing: error))
+        }
+    }
+
+    /// Sets up the viewport for the lanes' width once known, and follows it
+    /// as the window resizes.
+    func layOut(width: Double) {
+        guard let preview, width > 0 else { return }
+        if var viewport {
+            viewport.resize(width: width)
+            self.viewport = viewport
+        } else {
+            viewport = TimelineViewport(
+                duration: preview.duration, width: width,
+                framesPerSecond: preview.framesPerSecond)
+        }
+    }
+
+    // MARK: - Transport
+
+    func togglePlayback() {
+        isPlaying ? pause() : play()
+    }
+
+    func play() {
+        guard let preview else { return }
+        if playheadSeconds >= preview.duration - 1 / preview.framesPerSecond {
+            seek(to: 0)
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+        // Lands the playhead on the frame actually showing, unless a seek's
+        // still on its way to where the playhead already is.
+        let current = player.currentTime().seconds
+        if !isSeeking, current.isFinite { playheadSeconds = current }
+    }
+
+    /// Moves the playhead to `seconds` and shows that frame, exactly.
+    /// Seeks coalesce: while one runs, only the latest request waits, so
+    /// dragging the playhead stays with the pointer (phase 0 of the plan
+    /// measured ~60 distinct frames a second like this).
+    func seek(to seconds: Double, reveal: Bool = true) {
+        guard let preview else { return }
+        let target = min(max(seconds, 0), preview.duration)
+        playheadSeconds = target
+        if reveal { revealPlayhead() }
+        pendingSeek = target
+        guard !isSeeking else { return }
+        isSeeking = true
+        Task {
+            while let target = pendingSeek {
+                pendingSeek = nil
+                await player.seek(
+                    to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            isSeeking = false
+        }
+    }
+
+    /// Steps `frames` frames (negative steps back), pausing first. Uses
+    /// the player's own stepping, which follows the footage's real frames
+    /// rather than a fixed 1/30 s.
+    func step(frames: Int) {
+        guard preview != nil, !isSeeking else { return }
+        pause()
+        player.currentItem?.step(byCount: frames)
+        // The step lands a moment later; the time observer catches most,
+        // but not when it lands on the same time it left.
+        Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            syncPlayhead()
+        }
+    }
+
+    /// Moves `seconds` along the drive (negative goes back), pausing first.
+    func skip(seconds: Double) {
+        pause()
+        seek(to: playheadSeconds + seconds)
+    }
+
+    /// Selects the next item after the playhead (or, going back, the one
+    /// before it), of those whose key times are given, and moves the
+    /// playhead to it. An item already at the playhead (within half a
+    /// frame) is skipped, so repeated jumps step through them in turn.
+    func jump(forward: Bool, among items: [(id: TimelineItemID, keyTime: Double)]) {
+        let halfFrame = 0.5 / (preview?.framesPerSecond ?? 30)
+        let target =
+            forward
+            ? items.filter { $0.keyTime > playheadSeconds + halfFrame }
+                .min { $0.keyTime < $1.keyTime }
+            : items.filter { $0.keyTime < playheadSeconds - halfFrame }
+                .max { $0.keyTime < $1.keyTime }
+        guard let target else { return }
+        pause()
+        selection = target.id
+        seek(to: target.keyTime)
+    }
+
+    // MARK: - Dragging items
+
+    /// Follows a drag of `id`, whose key time was `originalKeyTime`, to
+    /// `keyTime`: the player shows that moment, and where the item would
+    /// land is worked out in the background.
+    func drag(
+        _ id: TimelineItemID, from originalKeyTime: Double, to keyTime: Double,
+        on placement: JourneyPlacement
+    ) {
+        guard let preview else { return }
+        let keyTime = min(max(keyTime, 0), preview.duration)
+        if drag?.id != id {
+            pause()
+            drag = Drag(id: id, originalKeyTime: originalKeyTime, proposedKeyTime: keyTime)
+        }
+        drag?.proposedKeyTime = keyTime
+        selection = id
+        // Not paging the lanes: they'd slide under the pointer.
+        seek(to: keyTime, reveal: false)
+        pendingLanding = keyTime
+        guard !isLanding else { return }
+        isLanding = true
+        Task {
+            while let keyTime = pendingLanding, drag != nil {
+                pendingLanding = nil
+                let landing = await Self.landing(at: keyTime, on: placement)
+                drag?.landing = landing
+            }
+            pendingLanding = nil
+            isLanding = false
+        }
+    }
+
+    /// Where the dragged item lands at the drag's final position, or why it
+    /// can't; nil if nothing's being dragged. The drag stays shown (as the
+    /// ghost) until `endDrag()`, so the item doesn't jump back while the
+    /// move is saved.
+    func dropLanding(on placement: JourneyPlacement) async -> Landing? {
+        guard let drag else { return nil }
+        let landing = await Self.landing(at: drag.proposedKeyTime, on: placement)
+        self.drag?.landing = landing
+        return landing
+    }
+
+    func endDrag() {
+        drag = nil
+        pendingLanding = nil
+    }
+
+    /// Off the main actor: placing scans the whole track, ~10 ms in a debug
+    /// build, too long to do on every pointer move.
+    @concurrent
+    private static func landing(at keyTime: Double, on placement: JourneyPlacement) async
+        -> Landing
+    {
+        let result: Result<JourneyPlacement.Drop, DropFailure> =
+            switch placement.drop(atDriveSeconds: keyTime) {
+            case .success(let drop): .success(drop)
+            case .failure(.ambiguous):
+                .failure(
+                    DropFailure(
+                        reason: "The drive passes here more than once, so it can\u{2019}t "
+                            + "be pinned down. Drop it a little further along."))
+            case .failure(let error): .failure(DropFailure(reason: error.description))
+            case nil: .failure(DropFailure(reason: "That\u{2019}s off the recorded track."))
+            }
+        return Landing(keyTime: keyTime, result: result)
+    }
+
+    // MARK: - Zoom
+
+    func zoom(by factor: Double, anchorX: Double? = nil) {
+        guard var viewport else { return }
+        // Zooming from the buttons or keyboard keeps the playhead still
+        // when it's in view, else the middle.
+        let playheadX = viewport.x(atSeconds: playheadSeconds)
+        let anchor =
+            anchorX ?? ((0...viewport.width).contains(playheadX) ? playheadX : viewport.width / 2)
+        viewport.zoom(by: factor, anchorX: anchor)
+        self.viewport = viewport
+    }
+
+    func zoomToFit() {
+        viewport?.zoomToFit()
+    }
+
+    func scroll(by points: Double) {
+        viewport?.scroll(by: points)
+    }
+
+    // MARK: - Following the player
+
+    // MARK: - Banner previews
+
+    /// Annotation banners by their text, kept because making one draws the
+    /// text. Not observed: it's filled while the view's body is evaluated.
+    @ObservationIgnored private var bannerPreviews: [String: AnnotationBannerPreview] = [:]
+
+    /// The banner for an annotation with `text`, made on first use; nil for
+    /// text with nothing to scroll.
+    func bannerPreview(for text: String) -> AnnotationBannerPreview? {
+        if let preview = bannerPreviews[text] { return preview }
+        let preview = AnnotationBannerPreview(text: text)
+        bannerPreviews[text] = preview
+        return preview
+    }
+
+    private func observeTime() {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 30), queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncPlayhead()
+            }
+        }
+    }
+
+    /// Takes the playhead from the player, unless a seek is still chasing
+    /// a newer target (whose time the playhead already shows).
+    private func syncPlayhead() {
+        guard !isSeeking else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        playheadSeconds = seconds
+        if isPlaying, player.rate == 0 {
+            // Reached the end.
+            isPlaying = false
+        }
+        revealPlayhead()
+    }
+
+    /// Pages the lanes along when the playhead runs off either edge.
+    private func revealPlayhead() {
+        viewport?.reveal(playheadSeconds, margin: 24)
+    }
+}

@@ -99,15 +99,85 @@ package struct JourneyPlacement: Sendable {
     package func annotationTimingProblem(
         name: String?, text: String, finishingAt placement: Placement
     ) -> AnnotationTooEarlyError? {
-        let text = DriveBuilder.Annotations.normalizedText(text)
-        guard !text.isEmpty else { return nil }
+        guard let bannerSeconds = Self.bannerSeconds(text: text) else { return nil }
         do {
             try AnnotationTooEarlyError.check(
-                name: name, bannerSeconds: AnnotationRenderer(text: text).durationSeconds,
-                endDriveSeconds: placement.driveSeconds)
+                name: name, bannerSeconds: bannerSeconds, endDriveSeconds: placement.driveSeconds)
             return nil
         } catch {
             return error
+        }
+    }
+
+    /// The drive seconds an annotation with `text` finishing at `placement`
+    /// is on screen: its banner's length, worked out from the text, ending
+    /// as the track passes its end location. Nil for text with nothing to
+    /// scroll. Starts below 0 for a banner that won't fit (see
+    /// `annotationTimingProblem(name:text:finishingAt:)`).
+    package func annotationSpan(
+        text: String, finishingAt placement: Placement
+    ) -> ClosedRange<Double>? {
+        Self.bannerSeconds(text: text).map {
+            (placement.driveSeconds - $0)...placement.driveSeconds
+        }
+    }
+
+    /// How long the banner for `text` runs, or nil for text with nothing
+    /// to scroll.
+    private static func bannerSeconds(text: String) -> Double? {
+        let text = DriveBuilder.Annotations.normalizedText(text)
+        return text.isEmpty ? nil : AnnotationRenderer(text: text).durationSeconds
+    }
+
+    // MARK: - The drive, for a timeline
+
+    /// Drive seconds at which each segment starts, in playback order; the
+    /// first is 0.
+    package var segmentStarts: [Double] { timeline.spans.map(\.driveStart) }
+
+    /// How long the drive runs: to the end of the last segment's length, or
+    /// for a last segment without one, to the end of the recording.
+    package var driveDuration: Double {
+        guard let last = timeline.spans.last else { return 0 }
+        if let length = last.segment.length { return last.driveStart + length }
+        return max(track.recordingEndSeconds ?? 0, last.driveStart)
+    }
+
+    /// `driveSeconds` as read off final.mov; nil until its intro and route
+    /// map have been rendered.
+    package func finalSeconds(atDriveSeconds driveSeconds: Double) -> Double? {
+        timeline.seconds(driveSeconds, on: .final)
+    }
+
+    /// Where the drive was `driveSeconds` in; nil outside the recording.
+    package func location(atDriveSeconds driveSeconds: Double) -> TrackLocation? {
+        track.location(atDriveSeconds: driveSeconds)
+    }
+
+    /// Where an item dropped on the timeline lands.
+    package struct Drop: Sendable, Equatable {
+        /// What the item stores: where the drive was at the drop.
+        package let location: TrackLocation
+        /// When the track passes that location, which is where the item
+        /// shows from then on.
+        package let placement: Placement
+    }
+
+    /// Where an item dropped `driveSeconds` into the drive would land, since
+    /// items are stored by location: the location there, placed again. That
+    /// matches `driveSeconds` while the car is moving, but snaps back to the
+    /// moment it arrived where it was stopped, and fails where the drive
+    /// passes the spot more than once. Nil outside the recording.
+    ///
+    /// Not cached, unlike `place(_:)`: a drag asks for a fresh location on
+    /// every move.
+    package func drop(atDriveSeconds driveSeconds: Double) -> Result<Drop, TrackLocatorError>? {
+        guard let location = track.location(atDriveSeconds: driveSeconds) else { return nil }
+        return Result { () throws(TrackLocatorError) in
+            let fix = try track.locate(location)
+            return Drop(
+                location: location,
+                placement: Placement(driveSeconds: fix.seconds, distanceMetres: fix.distanceMetres))
         }
     }
 

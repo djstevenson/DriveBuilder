@@ -9,7 +9,8 @@ struct AnnotationForm: View {
     @Environment(\.dismiss) private var dismiss
 
     let journey: JourneySummary
-    let databasePath: String
+    /// Saves the annotation, undoably.
+    let editor: JourneyEditor
     /// The annotation being edited; nil means the form creates a new one.
     let annotation: Annotation?
     /// The journey's track, to show when the banner finishes; nil while
@@ -25,18 +26,22 @@ struct AnnotationForm: View {
     @State private var isSaving = false
     @State private var saveError: String?
 
+    /// `initialLocation` fills in a new annotation's end location (the
+    /// timeline's playhead, say).
     init(
-        journey: JourneySummary, databasePath: String, annotation: Annotation? = nil,
-        placement: JourneyPlacement?, onSave: @escaping () -> Void
+        journey: JourneySummary, editor: JourneyEditor, annotation: Annotation? = nil,
+        initialLocation: TrackLocation? = nil, placement: JourneyPlacement?,
+        onSave: @escaping () -> Void
     ) {
         self.journey = journey
-        self.databasePath = databasePath
+        self.editor = editor
         self.annotation = annotation
         self.placement = placement
         self.onSave = onSave
         _video = State(initialValue: annotation?.video ?? "")
         _text = State(initialValue: annotation?.text ?? "")
-        _locationText = State(initialValue: annotation?.endLocation.text ?? "")
+        _locationText = State(
+            initialValue: (annotation?.endLocation ?? initialLocation)?.text ?? "")
     }
 
     /// The end location, pasted ("51.0712, -1.7983") or as displayed.
@@ -117,13 +122,14 @@ struct AnnotationForm: View {
         let name = video.trimmingCharacters(in: .whitespaces)
         Task {
             do {
-                let library = JourneyLibrary(databasePath: databasePath)
+                let record = JourneyEditor.Record.annotation(
+                    journeyID: journey.id, video: name, text: text, endLocation: endLocation)
                 if let annotation {
-                    try await library.updateAnnotation(
-                        id: annotation.id, video: name, text: text, endLocation: endLocation)
+                    try await editor.update(
+                        id: annotation.id, from: .init(annotation), to: record,
+                        named: "Edit Annotation")
                 } else {
-                    try await library.addAnnotation(
-                        journeyID: journey.id, video: name, text: text, endLocation: endLocation)
+                    try await editor.add(record, named: "Add Annotation")
                 }
                 onSave()
                 dismiss()

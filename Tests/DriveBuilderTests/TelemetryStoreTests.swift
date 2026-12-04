@@ -480,3 +480,75 @@ private let salisbury = TrackLocation(latitude: 51.07412, longitude: -1.78681)
     try store.deleteJourney(id: 1)
     #expect(try store.cameraOverrides(journeyID: 1).isEmpty)
 }
+
+/// A copy of the fixture database in its own temporary directory, for the
+/// caller to remove.
+private func fixtureStore() throws -> (store: TelemetryStore, directory: URL) {
+    let directory = FileManager.default.temporaryDirectory
+        .appending(path: "telemetry-store-test-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let databaseURL = directory.appending(path: "telemetry.sqlite3")
+    try FileManager.default.copyItem(
+        at: fixtureDirectory.appending(path: "telemetry.sqlite3"), to: databaseURL)
+    return (TelemetryStore(path: databaseURL.path), directory)
+}
+
+@Test func aDeletedAnnotationGoesBackUnderItsOldID() throws {
+    let (store, directory) = try fixtureStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let first = try store.insertAnnotation(
+        journeyID: 1, video: "Start", text: "We begin.", endLocation: bournemouth)
+    let second = try store.insertAnnotation(
+        journeyID: 1, video: "Ringwood", text: "Past Ringwood.", endLocation: ringwood)
+    #expect(second != first)
+    #expect(try store.annotations(journeyID: 1).map(\.id) == [first, second])
+
+    try store.deleteAnnotation(id: first)
+    let restored = try store.insertAnnotation(
+        journeyID: 1, video: "Start", text: "We begin.", endLocation: bournemouth, id: first)
+    #expect(restored == first)
+    let annotations = try store.annotations(journeyID: 1)
+    #expect(annotations.map(\.id).sorted() == [first, second])
+    let back = try #require(annotations.first { $0.id == first })
+    #expect(back.video == "Start" && back.text == "We begin." && back.endLocation == bournemouth)
+
+    // An id that's taken is reported as such, not as a duplicate name.
+    #expect {
+        try store.insertAnnotation(
+            journeyID: 1, video: "Elsewhere", text: "", endLocation: salisbury, id: second)
+    } throws: { error in
+        guard case TelemetryStoreError.rowExists("annotations", second) = error else {
+            return false
+        }
+        return true
+    }
+}
+
+@Test func aDeletedRouteMapLabelGoesBackUnderItsOldID() throws {
+    let (store, directory) = try fixtureStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let id = try store.insertRouteMapLabel(
+        journeyID: 1, revealLocation: ringwood, title: "A31 Near Ringwood",
+        subtitle: "A338/A31 multiplex", location: .w, distance: 75)
+    try store.deleteRouteMapLabel(id: id)
+    #expect(try store.routeMapLabels(journeyID: 1).isEmpty)
+
+    try store.insertRouteMapLabel(
+        journeyID: 1, revealLocation: ringwood, title: "A31 Near Ringwood",
+        subtitle: "A338/A31 multiplex", location: .w, distance: 75, id: id)
+    let label = try #require(try store.routeMapLabels(journeyID: 1).first)
+    #expect(label.id == id && label.title == "A31 Near Ringwood" && label.distance == 75)
+
+    #expect {
+        try store.insertRouteMapLabel(
+            journeyID: 1, revealLocation: salisbury, title: "Again", subtitle: "",
+            location: .e, distance: nil, id: id)
+    } throws: { error in
+        guard case TelemetryStoreError.rowExists("route_map_labels", id) = error else {
+            return false
+        }
+        return true
+    }
+}

@@ -1,0 +1,615 @@
+import AppKit
+import DriveBuilder
+import SwiftUI
+
+/// One item on a timeline lane: a span (an annotation's banner) or a point
+/// (a route-map label's reveal), in drive seconds.
+struct TimelineLaneItem: Identifiable {
+    let id: TimelineItemID
+    let title: String
+    /// The tooltip: what the item is and when it happens.
+    let detail: String
+    let start: Double
+    /// The same as `start` for a point.
+    let end: Double
+    /// Where selecting the item moves the playhead: when the banner
+    /// finishes, or the sign appears.
+    let keyTime: Double
+    /// Why it won't come out as intended in the final video, if it won't.
+    let warning: String?
+
+    var isPoint: Bool { start == end }
+
+    /// The item shifted so its key time is `keyTime`, for showing where a
+    /// drag would put it.
+    func moved(toKeyTime keyTime: Double) -> TimelineLaneItem {
+        let shift = keyTime - self.keyTime
+        return TimelineLaneItem(
+            id: id, title: title, detail: detail, start: start + shift, end: end + shift,
+            keyTime: keyTime, warning: warning)
+    }
+}
+
+/// What the lanes ask the Timeline section to do.
+struct TimelineActions {
+    var edit: (TimelineItemID) -> Void = { _ in }
+    var delete: (TimelineItemID) -> Void = { _ in }
+    var moveToPlayhead: (TimelineItemID) -> Void = { _ in }
+    /// The drag under way (see `TimelineModel.drag`) has been let go.
+    var drop: () -> Void = {}
+    /// Adds an item to the lane with this id, at the playhead.
+    var addAtPlayhead: (String) -> Void = { _ in }
+}
+
+/// A lane's items, and the ones it can't show because they can't be placed
+/// on the drive.
+struct TimelineLaneContent {
+    var placed: [TimelineLaneItem] = []
+    /// Each unplaceable item's title and why.
+    var unplaceable: [(title: String, reason: String)] = []
+}
+
+/// A lane: its name, colour, and items.
+struct TimelineLane: Identifiable {
+    let id: String
+    let title: String
+    /// What it holds, for menus: "Annotation".
+    let itemName: String
+    let colour: Color
+    let content: TimelineLaneContent
+}
+
+/// The timeline below the player: a ruler and a row per lane, each with its
+/// name alongside, and the playhead across them all. Click or drag the
+/// ruler to move the playhead; click a lane to move it there, double-click
+/// one to add an item there; click an item to select it, double-click to
+/// edit it, or drag it along; scroll sideways to
+/// move along the drive, and pinch (or ⌘-scroll) to zoom.
+struct TimelineLanes: View {
+    @Bindable var model: TimelineModel
+    let lanes: [TimelineLane]
+    let segmentStarts: [Double]
+    /// For working out where a dragged item lands; nil while loading, which
+    /// leaves items where they are.
+    let placement: JourneyPlacement?
+    let actions: TimelineActions
+
+    static let headerWidth = 180.0
+    static let rulerHeight = 26.0
+    static let laneHeight = 40.0
+    static let footageHeight = 48.0
+    /// The narrowest a footage thumbnail is drawn: about 16:9 at the row's
+    /// height.
+    static let thumbnailWidth = 80.0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            headers
+                .frame(width: Self.headerWidth)
+            Divider()
+            tracks
+        }
+        .frame(
+            height: Self.rulerHeight + Self.footageHeight + 1
+                + Double(lanes.count) * (Self.laneHeight + 1))
+    }
+
+    // MARK: - Lane names
+
+    private var headers: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(height: Self.rulerHeight)
+            Divider()
+            Text("Front Footage")
+                .font(.appCallout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: Self.footageHeight)
+            ForEach(lanes) { lane in
+                Divider()
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(lane.colour)
+                        .frame(width: 4, height: 18)
+                    Text(lane.title)
+                        .font(.appCallout)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !lane.content.unplaceable.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help(unplaceableHelp(lane))
+                            .accessibilityLabel(
+                                "\(lane.content.unplaceable.count) not placeable")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: Self.laneHeight)
+            }
+        }
+    }
+
+    private func unplaceableHelp(_ lane: TimelineLane) -> String {
+        "Not on the timeline, as they can't be placed on the drive:\n"
+            + lane.content.unplaceable.map { "\u{2022} \($0.title): \($0.reason)" }
+            .joined(separator: "\n")
+    }
+
+    // MARK: - Ruler, lanes, and playhead
+
+    private var tracks: some View {
+        // Measured by a GeometryReader, which is only ever the size it's
+        // offered: items placed by alignment guides would otherwise widen
+        // the lanes, re-zooming the viewport, moving the items, and so on.
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                if let viewport = model.viewport {
+                    VStack(spacing: 0) {
+                        ruler(viewport)
+                        Divider()
+                        footage(viewport)
+                        ForEach(lanes) { lane in
+                            Divider()
+                            laneRow(lane, viewport: viewport)
+                        }
+                    }
+                    playhead(viewport)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .onChange(of: proxy.size.width, initial: true) { _, width in
+                model.layOut(width: width)
+            }
+        }
+        .clipped()
+        .background {
+            ScrollEventCatcher { event in
+                handle(event)
+            }
+        }
+    }
+
+    private func ruler(_ viewport: TimelineViewport) -> some View {
+        Canvas { context, size in
+            for tick in viewport.ticks {
+                let x = viewport.x(atSeconds: tick.seconds)
+                let height = tick.isMajor ? 10.0 : 4.0
+                context.fill(
+                    Path(CGRect(x: x, y: size.height - height, width: 1, height: height)),
+                    with: .color(.secondary))
+                if tick.isMajor {
+                    context.draw(
+                        Text(ClockTime.text(for: tick.seconds))
+                            .font(.appCaption).foregroundStyle(.secondary),
+                        at: CGPoint(x: x + 3, y: 2), anchor: .topLeading)
+                }
+            }
+            for start in segmentStarts.dropFirst() {
+                let x = viewport.x(atSeconds: start)
+                var marker = Path()
+                marker.move(to: CGPoint(x: x - 5, y: size.height - 8))
+                marker.addLine(to: CGPoint(x: x + 5, y: size.height - 8))
+                marker.addLine(to: CGPoint(x: x, y: size.height))
+                marker.closeSubpath()
+                context.fill(marker, with: .color(.purple))
+            }
+        }
+        .frame(height: Self.rulerHeight)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    model.seek(to: viewport.seconds(atX: value.location.x))
+                }
+        )
+        .help("Click or drag to move the playhead")
+        .accessibilityIdentifier("timeline-ruler")
+    }
+
+    /// The footage as a strip of thumbnails, made as they come into view.
+    /// Drags across it scrub, like the ruler.
+    private func footage(_ viewport: TimelineViewport) -> some View {
+        let (spacing, times) = viewport.thumbnailTiles(tileWidth: Self.thumbnailWidth)
+        // Zoomed out, the nearest keyframe within half a tile will do and
+        // is far quicker; zoomed in to a few frames a tile, only the exact
+        // frame looks right.
+        let tolerance = spacing >= 1 ? spacing / 2 : 0
+        let thumbnails = model.filmstrip.thumbnails
+        return Canvas { context, size in
+            let width = spacing * viewport.pointsPerSecond
+            for time in times {
+                let tile = CGRect(
+                    x: viewport.x(atSeconds: time), y: 0, width: width - 1, height: size.height)
+                guard let image = thumbnails[time]?.image else {
+                    context.fill(Path(tile), with: .color(.secondary.opacity(0.15)))
+                    continue
+                }
+                // Fills the tile, cropping whichever dimension overflows.
+                let scale = max(
+                    tile.width / Double(image.width), tile.height / Double(image.height))
+                let drawn = CGSize(
+                    width: Double(image.width) * scale, height: Double(image.height) * scale)
+                var tileContext = context
+                tileContext.clip(to: Path(tile))
+                tileContext.draw(
+                    Image(decorative: image, scale: 1),
+                    in: CGRect(
+                        x: tile.midX - drawn.width / 2, y: tile.midY - drawn.height / 2,
+                        width: drawn.width, height: drawn.height))
+            }
+        }
+        .frame(width: viewport.width, height: Self.footageHeight)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    model.seek(to: viewport.seconds(atX: value.location.x))
+                }
+        )
+        .task(id: FootageRequest(times: times, tolerance: tolerance)) {
+            await model.filmstrip.load(times, tolerance: tolerance)
+        }
+        .accessibilityIdentifier("timeline-footage")
+    }
+
+    /// What the footage row needs made: changes as tiles scroll into view
+    /// or the zoom changes, restarting the work for the new set.
+    private struct FootageRequest: Equatable {
+        let times: [Double]
+        let tolerance: Double
+    }
+
+    private func laneRow(_ lane: TimelineLane, viewport: TimelineViewport) -> some View {
+        // Items a little beyond the edges still draw, so a label's text can
+        // run in from offscreen.
+        let margin = 300 / viewport.pointsPerSecond
+        let visible = lane.content.placed.filter {
+            $0.end >= viewport.start - margin && $0.start <= viewport.end + margin
+        }
+        return ZStack(alignment: .topLeading) {
+            Canvas { context, size in
+                // Segment joins, faintly, down every lane.
+                for start in segmentStarts.dropFirst() {
+                    let x = viewport.x(atSeconds: start)
+                    context.fill(
+                        Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                        with: .color(.purple.opacity(0.35)))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { location in
+                model.selection = nil
+                model.seek(to: viewport.seconds(atX: location.x))
+            }
+            // Alongside the single click rather than instead of it, so a
+            // click moves the playhead without waiting to see if another
+            // follows; by the second click, the playhead's already there.
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2).onEnded { value in
+                    guard placement != nil else { return }
+                    model.seek(to: viewport.seconds(atX: value.location.x))
+                    actions.addAtPlayhead(lane.id)
+                }
+            )
+            .contextMenu {
+                Button("Add \(lane.itemName) at Playhead", systemImage: "plus") {
+                    actions.addAtPlayhead(lane.id)
+                }
+                .disabled(placement == nil)
+            }
+            ForEach(visible) { item in
+                itemView(item, lane: lane, viewport: viewport)
+            }
+            if let ghost = ghost(in: lane) {
+                TimelineItemView(
+                    item: ghost.item, colour: lane.colour, viewport: viewport,
+                    style: ghost.isValid ? .ghost : .invalid)
+                    .allowsHitTesting(false)
+            }
+        }
+        .coordinateSpace(.named(laneSpace(lane)))
+        // A fixed size, whatever lies beyond the edges.
+        .frame(width: viewport.width, height: Self.laneHeight, alignment: .topLeading)
+        .accessibilityIdentifier("timeline-lane-\(lane.id)")
+    }
+
+    private func laneSpace(_ lane: TimelineLane) -> String { "timeline-lane-\(lane.id)" }
+
+    private func itemView(
+        _ item: TimelineLaneItem, lane: TimelineLane, viewport: TimelineViewport
+    ) -> some View {
+        let isDragged = model.drag?.id == item.id
+        return TimelineItemView(
+            item: item, colour: lane.colour, viewport: viewport,
+            style: isDragged ? .dimmed : model.selection == item.id ? .selected : .normal
+        )
+        .onTapGesture {
+            model.selection = item.id
+            model.seek(to: item.keyTime)
+        }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded { actions.edit(item.id) })
+        .gesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(laneSpace(lane)))
+                .onChanged { value in
+                    guard let placement, let viewport = model.viewport else { return }
+                    // Keeps the item where it was grabbed under the pointer.
+                    let grabbed = viewport.seconds(atX: value.startLocation.x) - item.keyTime
+                    model.drag(
+                        item.id, from: item.keyTime,
+                        to: viewport.seconds(atX: value.location.x) - grabbed, on: placement)
+                }
+                .onEnded { _ in actions.drop() }
+        )
+        .contextMenu {
+            Button("Edit\u{2026}", systemImage: "pencil") { actions.edit(item.id) }
+            Button("Move to Playhead", systemImage: "arrow.right.to.line") {
+                actions.moveToPlayhead(item.id)
+            }
+            .disabled(placement == nil)
+            Divider()
+            Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
+                actions.delete(item.id)
+            }
+        }
+    }
+
+    /// Where the item being dragged in `lane` would land: valid, or in red
+    /// where it can't be dropped. Until the first landing's worked out, it
+    /// follows the pointer.
+    private func ghost(in lane: TimelineLane) -> (item: TimelineLaneItem, isValid: Bool)? {
+        guard let drag = model.drag,
+            let item = lane.content.placed.first(where: { $0.id == drag.id })
+        else { return nil }
+        switch drag.landing?.result {
+        case .success(let drop):
+            return (item.moved(toKeyTime: drop.placement.driveSeconds), true)
+        case .failure:
+            return (item.moved(toKeyTime: drag.landing?.keyTime ?? drag.proposedKeyTime), false)
+        case nil:
+            return (item.moved(toKeyTime: drag.proposedKeyTime), true)
+        }
+    }
+
+    private func playhead(_ viewport: TimelineViewport) -> some View {
+        let x = viewport.x(atSeconds: model.playheadSeconds)
+        return ZStack(alignment: .top) {
+            Rectangle()
+                .fill(.red)
+                .frame(width: 1.5)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 0))
+                path.addLine(to: CGPoint(x: 11, y: 0))
+                path.addLine(to: CGPoint(x: 5.5, y: 8))
+                path.closeSubpath()
+            }
+            .fill(.red)
+            .frame(width: 11, height: 8)
+        }
+        .frame(width: 11)
+        .offset(x: x - 5.5)
+        .allowsHitTesting(false)
+        .opacity((-6...viewport.width + 6).contains(x) ? 1 : 0)
+        .accessibilityIdentifier("timeline-playhead")
+    }
+
+    // MARK: - Scrolling and zooming
+
+    private func handle(_ event: ScrollEventCatcher.Event) {
+        switch event {
+        case .scroll(let deltaX, let deltaY, let isPrecise, let zooms, let x):
+            if zooms {
+                model.zoom(by: exp((isPrecise ? deltaY : deltaY * 8) * 0.01), anchorX: x)
+            } else {
+                // Sideways swipes move along the drive with the fingers; a
+                // mouse wheel's up and down does too.
+                let delta = abs(deltaX) >= abs(deltaY) ? deltaX : deltaY
+                model.scroll(by: -delta * (isPrecise ? 1 : 8))
+            }
+        case .magnify(let magnification, let x):
+            model.zoom(by: 1 + magnification, anchorX: x)
+        }
+    }
+}
+
+/// One item on a lane: a bar for a span, a diamond with its title beside
+/// it for a point.
+struct TimelineItemView: View {
+    enum Style {
+        case normal, selected
+        /// Being dragged: its old place, faintly.
+        case dimmed
+        /// Where a drag would land it, or (`invalid`) where it can't go.
+        case ghost, invalid
+    }
+
+    let item: TimelineLaneItem
+    let colour: Color
+    let viewport: TimelineViewport
+    let style: Style
+
+    private var isSelected: Bool { style == .selected }
+
+    var body: some View {
+        Group {
+            if item.isPoint { point } else { span }
+        }
+        .contentShape(Rectangle())
+        .opacity(style == .dimmed ? 0.35 : 1)
+        .help(item.warning.map { "\(item.detail)\n\u{26A0}\u{FE0E} \($0)" } ?? item.detail)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier(identifier)
+        .positioned(at: origin)
+    }
+
+    /// Where the item's top-leading corner sits in the lane.
+    private var origin: CGPoint {
+        if item.isPoint {
+            CGPoint(
+                x: viewport.x(atSeconds: item.start) - 6.5,
+                y: (TimelineLanes.laneHeight - 13) / 2)
+        } else {
+            CGPoint(x: viewport.x(atSeconds: item.start), y: 6)
+        }
+    }
+
+    private var identifier: String {
+        switch item.id {
+        case .annotation(let id): "timeline-item-annotation-\(id)"
+        case .routeMapLabel(let id): "timeline-item-route-map-label-\(id)"
+        }
+    }
+
+    private var tint: Color {
+        switch style {
+        case .invalid: .red
+        case .ghost: colour
+        default: item.warning == nil ? colour : .orange
+        }
+    }
+
+    /// The outline: the accent colour when selected, dashed for a ghost.
+    private var outline: (colour: Color, style: StrokeStyle) {
+        switch style {
+        case .selected: (.accentColor, StrokeStyle(lineWidth: 2))
+        case .ghost, .invalid: (tint, StrokeStyle(lineWidth: 2, dash: [4, 3]))
+        default: (tint, StrokeStyle(lineWidth: 1))
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: 3) {
+            if item.warning != nil {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+            Text(item.title)
+        }
+        .font(.appCaption)
+        .lineLimit(1)
+    }
+
+    private var span: some View {
+        let startX = viewport.x(atSeconds: item.start)
+        let width = max(viewport.x(atSeconds: item.end) - startX, 6)
+        return RoundedRectangle(cornerRadius: 4)
+            .fill(tint.opacity(style == .ghost || style == .invalid ? 0.15 : 0.3))
+            .strokeBorder(outline.colour, style: outline.style)
+            .overlay(alignment: .leading) {
+                if width > 30 {
+                    title
+                        .padding(.horizontal, 5)
+                }
+            }
+            .frame(width: width, height: TimelineLanes.laneHeight - 12)
+    }
+
+    private var point: some View {
+        HStack(spacing: 4) {
+            Rectangle()
+                .fill(tint)
+                .frame(width: 9, height: 9)
+                .rotationEffect(.degrees(45))
+                .overlay {
+                    if style != .normal, style != .dimmed {
+                        Rectangle()
+                            .strokeBorder(outline.colour, style: outline.style)
+                            .frame(width: 13, height: 13)
+                            .rotationEffect(.degrees(45))
+                    }
+                }
+                .frame(width: 13, height: 13)
+            title
+                .padding(.horizontal, 3)
+                .background(
+                    isSelected ? Color.accentColor.opacity(0.2) : .clear,
+                    in: RoundedRectangle(cornerRadius: 3))
+        }
+        .fixedSize()
+    }
+}
+
+extension View {
+    /// Puts the view's top-leading corner at `origin` in a top-leading
+    /// ZStack, by alignment guides rather than an offset, so it's laid out -
+    /// and so clicked, dragged, and hovered - where it's drawn.
+    fileprivate func positioned(at origin: CGPoint) -> some View {
+        alignmentGuide(.leading) { _ in -origin.x }
+            .alignmentGuide(.top) { _ in -origin.y }
+    }
+}
+
+/// Catches scroll-wheel and pinch events over the view it's behind - which
+/// SwiftUI has no modifier for on macOS - without taking its clicks.
+private struct ScrollEventCatcher: NSViewRepresentable {
+    enum Event {
+        /// `zooms` when ⌘ or ⌥ is held; `x` is where the pointer is, in the
+        /// view.
+        case scroll(deltaX: Double, deltaY: Double, isPrecise: Bool, zooms: Bool, x: Double)
+        case magnify(Double, x: Double)
+    }
+
+    let handler: (Event) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.handler = handler
+        return view
+    }
+
+    func updateNSView(_ view: CatcherView, context: Context) {
+        view.handler = handler
+    }
+
+    final class CatcherView: NSView {
+        var handler: ((Event) -> Void)?
+        private var monitor: Any?
+
+        // Clicks go to the views in front.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
+                [weak self] event in
+                // Local monitors run on the main thread, as the event is
+                // dispatched, so the event never actually crosses threads.
+                nonisolated(unsafe) let event = event
+                let handled = MainActor.assumeIsolated {
+                    self?.handle(event) ?? false
+                }
+                return handled ? nil : event
+            }
+        }
+
+        /// Handles `event` if it's over this view; whether it did.
+        private func handle(_ event: NSEvent) -> Bool {
+            guard event.window === window, let handler else { return false }
+            let point = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(point) else { return false }
+            switch event.type {
+            case .scrollWheel:
+                handler(
+                    .scroll(
+                        deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                        isPrecise: event.hasPreciseScrollingDeltas,
+                        zooms: !event.modifierFlags.intersection([.command, .option]).isEmpty,
+                        x: point.x))
+            case .magnify:
+                handler(.magnify(event.magnification, x: point.x))
+            default:
+                return false
+            }
+            return true
+        }
+    }
+}

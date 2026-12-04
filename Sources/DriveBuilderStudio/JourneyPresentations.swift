@@ -9,9 +9,11 @@ import SwiftUI
 /// the split view's detail column) were only shown long after the click,
 /// or not at all, while ones on `JourneyDetailView` itself appear at once.
 enum JourneySheet: Identifiable {
-    case addAnnotation
+    /// With where it finishes filled in, when added from the timeline.
+    case addAnnotation(at: TrackLocation?)
     case editAnnotation(Annotation)
-    case addRouteMapLabel
+    /// With where it appears filled in, when added from the timeline.
+    case addRouteMapLabel(at: TrackLocation?)
     case editRouteMapLabel(RouteMapLabel)
     case addChapter
     case editChapter(Chapter)
@@ -23,9 +25,9 @@ enum JourneySheet: Identifiable {
 
     var id: String {
         switch self {
-        case .addAnnotation: "add-annotation"
+        case .addAnnotation(let location): "add-annotation-\(location?.text ?? "")"
         case .editAnnotation(let annotation): "annotation-\(annotation.id)"
-        case .addRouteMapLabel: "add-route-map-label"
+        case .addRouteMapLabel(let location): "add-route-map-label-\(location?.text ?? "")"
         case .editRouteMapLabel(let label): "route-map-label-\(label.id)"
         case .addChapter: "add-chapter"
         case .editChapter(let chapter): "chapter-\(chapter.id)"
