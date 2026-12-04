@@ -15,7 +15,8 @@ enum JourneySheet: Identifiable {
     /// With where it appears filled in, when added from the timeline.
     case addRouteMapLabel(at: TrackLocation?)
     case editRouteMapLabel(RouteMapLabel)
-    case addChapter
+    /// With where it starts filled in, when added from the timeline.
+    case addChapter(at: TrackLocation?)
     case editChapter(Chapter)
     /// With its start and end filled in, when added from the timeline.
     case addCameraOverride(start: TrackLocation?, end: TrackLocation?)
@@ -32,7 +33,7 @@ enum JourneySheet: Identifiable {
         case .editAnnotation(let annotation): "annotation-\(annotation.id)"
         case .addRouteMapLabel(let location): "add-route-map-label-\(location?.text ?? "")"
         case .editRouteMapLabel(let label): "route-map-label-\(label.id)"
-        case .addChapter: "add-chapter"
+        case .addChapter(let location): "add-chapter-\(location?.text ?? "")"
         case .editChapter(let chapter): "chapter-\(chapter.id)"
         case .addCameraOverride(let start, let end):
             "add-camera-override-\(start?.text ?? "")-\(end?.text ?? "")"

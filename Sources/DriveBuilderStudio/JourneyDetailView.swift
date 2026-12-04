@@ -236,7 +236,7 @@ struct JourneyDetailView: View {
         case .timeline:
             TimelineSection(
                 model: timeline, journey: journey, segments: segments, annotations: annotations,
-                routeMapLabels: routeMapLabels, cameraOverrides: cameraOverrides,
+                routeMapLabels: routeMapLabels, cameraOverrides: cameraOverrides, chapters: chapters,
                 placement: placement,
                 editor: editor)
         case .annotations:
@@ -284,8 +284,10 @@ struct JourneyDetailView: View {
             ) {
                 Task { await reload(.routeMapLabels) }
             }
-        case .addChapter:
-            ChapterForm(journey: journey, editor: editor, placement: placement) {
+        case .addChapter(let location):
+            ChapterForm(
+                journey: journey, editor: editor, initialLocation: location, placement: placement
+            ) {
                 Task { await reload(.chapters) }
             }
         case .editChapter(let chapter):

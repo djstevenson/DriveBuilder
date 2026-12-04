@@ -25,9 +25,12 @@ struct ChapterForm: View {
     @State private var isSaving = false
     @State private var saveError: String?
 
+    /// `initialLocation` fills in a new chapter's start (the timeline's
+    /// playhead, say).
     init(
         journey: JourneySummary, editor: JourneyEditor, chapter: Chapter? = nil,
-        placement: JourneyPlacement?, onSave: @escaping () -> Void
+        initialLocation: TrackLocation? = nil, placement: JourneyPlacement?,
+        onSave: @escaping () -> Void
     ) {
         self.journey = journey
         self.editor = editor
@@ -35,7 +38,7 @@ struct ChapterForm: View {
         self.placement = placement
         self.onSave = onSave
         _title = State(initialValue: chapter?.title ?? "")
-        _locationText = State(initialValue: chapter?.location.text ?? "")
+        _locationText = State(initialValue: (chapter?.location ?? initialLocation)?.text ?? "")
     }
 
     /// Where the chapter starts, pasted ("51.0712, -1.7983") or as

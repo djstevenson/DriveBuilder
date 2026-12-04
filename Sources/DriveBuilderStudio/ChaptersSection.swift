@@ -15,7 +15,7 @@ struct ChaptersSection: View {
     var body: some View {
         SectionPage(title: "Chapters") {
             Button("Add Chapter", systemImage: "plus") {
-                presenter.showSheet(.addChapter)
+                presenter.showSheet(.addChapter(at: nil))
             }
         } content: {
             List(sortedChapters) { chapter in
