@@ -19,7 +19,7 @@ extension DriveBuilder {
                 """)
 
         @Option(help: "The database to migrate (default: the source tree's telemetry.sqlite3).")
-        var database: String = TelemetryDatabase.sourceTreePath
+        var database: String = TelemetryDatabase.defaultPath
 
         @Flag(help: "Back up and migrate, rather than just reporting.")
         var apply = false

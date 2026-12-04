@@ -23,10 +23,13 @@ private let fixtureDatabasePath = URL(fileURLWithPath: #filePath)
     #expect(long.journeyID == short.journeyID)
 }
 
-/// The bundled `telemetry.sqlite3` resource resolves and opens. Its
-/// journeys are real and come and go, so nothing about them is checked.
-@Test func bundledDatabaseResolvesAndOpens() throws {
-    _ = try TelemetryStore(path: TelemetryOptions.databasePath()).allJourneys()
+/// The subcommands read the database in Application Support, outside the
+/// source tree. Only the path is checked: the real database isn't touched.
+@Test func theDatabaseLivesInApplicationSupport() throws {
+    let path = try TelemetryOptions.databasePath()
+    #expect(path == TelemetryDatabase.defaultPath)
+    #expect(path.hasSuffix("/Application Support/DriveBuilder/telemetry.sqlite3"))
+    #expect(!path.contains("/Sources/"))
 }
 
 /// The subcommands' loading, end to end, against the fixture database.

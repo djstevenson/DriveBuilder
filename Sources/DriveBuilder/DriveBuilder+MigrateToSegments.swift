@@ -16,7 +16,7 @@ extension DriveBuilder {
                 """)
 
         @Option(help: "The database to migrate (default: the source tree's telemetry.sqlite3).")
-        var database: String = TelemetryDatabase.sourceTreePath
+        var database: String = TelemetryDatabase.defaultPath
 
         mutating func run() async throws {
             let store = TelemetryStore(path: database)

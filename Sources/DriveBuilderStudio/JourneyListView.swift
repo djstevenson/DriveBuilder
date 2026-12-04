@@ -133,6 +133,16 @@ struct JourneyListView: View {
             }
         }
         .alert(
+            "Telemetry database",
+            isPresented: Binding(
+                get: { model.databaseNotice != nil },
+                set: { if !$0 { model.databaseNotice = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.databaseNotice ?? "")
+        }
+        .alert(
             "Render failed",
             isPresented: Binding(
                 get: { model.renderError?.origin == .journeyList },

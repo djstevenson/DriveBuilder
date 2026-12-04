@@ -20,7 +20,7 @@ extension DriveBuilder {
         mutating func run() async throws {
             let roads = try RoadNetwork()
             let places = try PlaceNameLookup()
-            let store = TelemetryStore(path: TelemetryDatabase.sourceTreePath)
+            let store = TelemetryStore(path: TelemetryDatabase.defaultPath)
 
             var cachedCount = 0
             for number in 1...9999 {
