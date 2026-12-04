@@ -1,6 +1,6 @@
 # Speed-limit lane: implementation plan
 
-Status: agreed, not started (2026-12-04).
+Status: phases 1–3 built (2026-12-04, notes below); phase 4, a real dials render, left for David.
 
 Goal: a lane on the Studio timeline for correcting the speed limits in a
 journey's telemetry. The limits are filled in automatically, but sometimes a
@@ -123,3 +123,45 @@ out of date.
 | 2. Read-only lane | Bands, markers, speed trace, playhead readout, jumping | Snapshot of journey 3 matches its 43 changes |
 | 3. Editing | Drag, set limit, add, delete, move to playhead, undo/redo | Scripted run against a database copy: each edit and its undo checked in the rows |
 | 4. Rendering check | Dials flagged out of date after an edit; quick-preview render shows the corrected limit | Verified on one journey |
+
+## Implementation notes (2026-12-04)
+
+Built on branch `feature/speed-limit-lane`, from `feature/timeline-camera-lanes`.
+
+- **Package:** `SpeedLimitProfile` and `SpeedLimitEdit`
+  (`Model/SpeedLimitProfile.swift`), and `TelemetryStore.apply(_:)` and
+  `speedLimitChanges(journeyID:)` (`Model/TelemetryStore+SpeedLimits.swift`).
+  An edit is applied in one transaction, and only if all its rows still have
+  the limit it expects; otherwise it throws `speedLimitsChanged` and changes
+  nothing. That's how a stale undo is refused after a hand edit in SQL.
+- **Moves clamp:** a move is kept at least one sample from its neighbours,
+  and a target off either end of the recording clamps rather than failing.
+  The fixture has real blips (a 30 lasting 0.3 s) that show why.
+- **Render staleness:** `RenderRecord` gains an optional `speedLimits`
+  fingerprint, written for dials.mov. A record without one (any render
+  before this) counts as matching, so existing dials didn't all go stale
+  at once. A limit edit made through `JourneyLibrary.apply(_:)` (every Studio
+  edit, undo, and redo) marks such a record "edited since rendered", so that
+  journey's dials.mov shows out of date. **Edits made by hand in SQL to a
+  journey rendered before this aren't noticed;** re-render its dials.
+- **Lane:** bands, speed trace, and change markers. Drag a marker, or
+  right-click it for Set Limit, Move to Playhead, and Delete (no
+  confirmation: it's undoable). Right-click the lane to add a change or set
+  the stretch's limit at the playhead; double-click it for the add sheet
+  (`SpeedLimitChangeForm`).
+- **Drags generalised:** a landing now carries the times it lands at plus
+  either locations to store or a `SpeedLimitEdit`, so this lane shares the
+  others' ghost and status line.
+- **Lane layout fix (affects every lane):** items are placed by a small
+  `Layout` (`LaneLayout`) instead of a ZStack with alignment guides. The
+  ZStack slid every item in a lane along whenever one ran off the leading
+  edge.
+- **Checked** by unit tests (each edit and its reverse on the A338 fixture,
+  stale edits, cut-out stretches, mph trace, render states) and a scripted
+  run against a copy of the database on journey 3: drag, set, add, and
+  delete, each undone back to the original, and delete redone.
+- **Phase 4 not done here:** the dials renderer is unchanged (it already
+  reads the rows the lane edits), and a render from Studio would overwrite
+  the journey's real dials.mov, so the end-to-end check is a real render
+  when David next wants one.
+
