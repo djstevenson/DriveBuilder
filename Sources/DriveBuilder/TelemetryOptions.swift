@@ -1,23 +1,11 @@
 import ArgumentParser
 import Foundation
 
-/// The canonical telemetry database is the one checked into this source
-/// tree. The copy the render subcommands read from `Bundle.module` is
-/// recreated from it on every build, so writes (new journeys, cached road
-/// data) must land here - and want a rebuild afterwards - to be seen and
-/// to survive.
-package enum TelemetryDatabase {
-    package static let sourceTreePath = URL(filePath: #filePath)
-        .deletingLastPathComponent()
-        .appending(path: "Resources/telemetry.sqlite3")
-        .path(percentEncoded: false)
-}
-
 /// Options shared by every subcommand that works from journey telemetry.
 ///
 /// Include with `@OptionGroup` so a subcommand picks up the flag and the
-/// loading in one place. The database lives in this project (see
-/// `Resources/telemetry.sqlite3`), not on the command line: a journey's
+/// loading in one place. The database lives in a fixed place (see
+/// `TelemetryDatabase`), not on the command line: a journey's
 /// source footage and output live in the directory recorded for it in the
 /// database (its annotations live in the database itself), so the CLI only
 /// ever needs its id.
@@ -29,16 +17,11 @@ struct TelemetryOptions: ParsableArguments {
 
     /// Points the subcommands at another database for the duration of a
     /// task, so tests can read a fixture rather than the real, changing
-    /// journeys in the bundled copy.
+    /// journeys.
     @TaskLocal static var databasePathOverride: String?
 
     static func databasePath() throws -> String {
-        if let databasePathOverride { return databasePathOverride }
-        guard let url = Bundle.module.url(forResource: "telemetry", withExtension: "sqlite3")
-        else {
-            throw ValidationError("Bundled telemetry.sqlite3 resource is missing.")
-        }
-        return url.path(percentEncoded: false)
+        databasePathOverride ?? TelemetryDatabase.defaultPath
     }
 
     /// Every telemetry sample for the selected journey, in timestamp order.

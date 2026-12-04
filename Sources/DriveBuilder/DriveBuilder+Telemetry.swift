@@ -24,7 +24,7 @@ extension DriveBuilder {
         var title: String
 
         @Option(help: "The telemetry database to insert into.")
-        var database: String = TelemetryDatabase.sourceTreePath
+        var database: String = TelemetryDatabase.defaultPath
 
         mutating func run() async throws {
             // The journey is named by its directory path, trailing slashes

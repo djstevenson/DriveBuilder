@@ -19,7 +19,7 @@ extension DriveBuilder {
         var journey: Int64
 
         @Option(help: "The telemetry database.")
-        var database: String = TelemetryDatabase.sourceTreePath
+        var database: String = TelemetryDatabase.defaultPath
 
         @Option(help: "How many seeks or steps each test makes.")
         var samples = 30

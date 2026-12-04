@@ -21,6 +21,12 @@ package struct DriveBuilder: AsyncParsableCommand {
     /// unqualified `DriveBuilder.main()` resolves to ParsableCommand's
     /// synchronous main(), which refuses to run an async root command.
     package static func runCLI() async {
+        // Moves the database out of the source tree, the first time.
+        do {
+            if let note = try TelemetryDatabase.prepare() { print(note) }
+        } catch {
+            print("warning: \(error)")
+        }
         do {
             var command = try parseAsRoot()
             if var asyncCommand = command as? any AsyncParsableCommand {

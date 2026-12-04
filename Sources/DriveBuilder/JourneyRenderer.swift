@@ -52,7 +52,7 @@ package struct JourneyLibrary: Sendable {
     /// The canonical checked-in database. The Studio GUI reads this rather
     /// than the bundled copy, which is only recreated from it at build time
     /// and so wouldn't show journeys added since.
-    package static var sourceTreeDatabasePath: String { TelemetryDatabase.sourceTreePath }
+    package static var defaultDatabasePath: String { TelemetryDatabase.defaultPath }
 
     package init(databasePath: String) {
         self.databasePath = databasePath

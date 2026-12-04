@@ -73,9 +73,13 @@ extension EnvironmentValues {
 /// saturate the cores on their own.
 @Observable
 final class StudioModel {
-    /// The canonical checked-in database rather than the bundled copy, so
-    /// journeys added since the last build still appear.
-    let databasePath = JourneyLibrary.sourceTreeDatabasePath
+    /// The telemetry database, in Application Support: moved there from the
+    /// source tree on first launch (see `TelemetryDatabase`). If that move
+    /// fails, the old copy, where it still is.
+    let databasePath: String
+    /// What readying the database did, or why it couldn't, shown once in
+    /// the journeys window.
+    var databaseNotice: String?
 
     private(set) var journeys: [JourneySummary] = []
     private(set) var loadError: String?
@@ -110,8 +114,25 @@ final class StudioModel {
     @ObservationIgnored private var outputWatcher: OutputDirectoryWatcher?
 
     init() {
+        do {
+            databaseNotice = try TelemetryDatabase.prepare()
+            databasePath = TelemetryDatabase.defaultPath
+        } catch {
+            databaseNotice = String(describing: error)
+            databasePath = TelemetryDatabase.sourceTreePath
+        }
         outputWatcher = OutputDirectoryWatcher { [weak self] in
             self?.outputsChangedOnDisk()
+        }
+        // A snapshot at most hourly, kept ten deep, in the background: an
+        // easy way back from a mistake that doesn't need Time Machine.
+        let path = databasePath
+        Task.detached(priority: .utility) {
+            do {
+                try TelemetryDatabase.backUp(path)
+            } catch {
+                print("Couldn\u{2019}t snapshot the telemetry database: \(error)")
+            }
         }
     }
 
