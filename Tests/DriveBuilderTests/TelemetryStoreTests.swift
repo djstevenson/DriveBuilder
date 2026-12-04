@@ -582,3 +582,25 @@ private func fixtureStore() throws -> (store: TelemetryStore, directory: URL) {
         return true
     }
 }
+
+@Test func aDeletedChapterGoesBackUnderItsOldID() throws {
+    let (store, directory) = try fixtureStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let id = try store.insertChapter(journeyID: 1, title: "Ringwood", location: ringwood)
+    try store.deleteChapter(id: id)
+    #expect(try store.chapters(journeyID: 1).isEmpty)
+
+    try store.insertChapter(journeyID: 1, title: "Ringwood", location: ringwood, id: id)
+    #expect(
+        try store.chapters(journeyID: 1) == [
+            Chapter(id: id, journeyID: 1, title: "Ringwood", location: ringwood)
+        ])
+
+    #expect {
+        try store.insertChapter(journeyID: 1, title: "Again", location: salisbury, id: id)
+    } throws: { error in
+        guard case TelemetryStoreError.rowExists("chapters", id) = error else { return false }
+        return true
+    }
+}

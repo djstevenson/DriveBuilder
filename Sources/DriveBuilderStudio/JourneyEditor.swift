@@ -2,8 +2,8 @@ import DriveBuilder
 import Foundation
 
 /// Makes a journey window's changes to its annotations, route-map labels,
-/// and camera windows - adding, editing, moving, deleting - and registers
-/// each with the
+/// camera windows, and chapters - adding, editing, moving, deleting - and
+/// registers each with the
 /// window's undo manager, so Edit > Undo (⌘Z) and Redo (⇧⌘Z) step back and
 /// forth through them.
 ///
@@ -34,6 +34,7 @@ final class JourneyEditor {
         case cameraOverride(
             journeyID: Int64, camera: CameraOverride.Camera, start: TrackLocation,
             end: TrackLocation, label: String?)
+        case chapter(journeyID: Int64, title: String, location: TrackLocation)
 
         init(_ annotation: Annotation) {
             self = .annotation(
@@ -55,12 +56,18 @@ final class JourneyEditor {
                 label: cameraOverride.label)
         }
 
+        init(_ chapter: Chapter) {
+            self = .chapter(
+                journeyID: chapter.journeyID, title: chapter.title, location: chapter.location)
+        }
+
         /// The section listing items like this one.
         var section: JourneySection {
             switch self {
             case .annotation: .annotations
             case .routeMapLabel: .routeMapLabels
             case .cameraOverride: .cameraOverrides
+            case .chapter: .chapters
             }
         }
     }
@@ -168,6 +175,7 @@ final class JourneyEditor {
             case .annotation: try await library.deleteAnnotation(id: change.id)
             case .routeMapLabel: try await library.deleteRouteMapLabel(id: change.id)
             case .cameraOverride: try await library.deleteCameraOverride(id: change.id)
+            case .chapter: try await library.deleteChapter(id: change.id)
             case nil: break
             }
         case (nil, let record?):
@@ -184,6 +192,8 @@ final class JourneyEditor {
             case .cameraOverride(_, let camera, let start, let end, let label):
                 try await library.updateCameraOverride(
                     id: change.id, camera: camera, start: start, end: end, label: label)
+            case .chapter(_, let title, let location):
+                try await library.updateChapter(id: change.id, title: title, location: location)
             }
         }
     }
@@ -226,6 +236,14 @@ final class JourneyEditor {
             }
             return try await library.addCameraOverride(
                 journeyID: journeyID, camera: camera, start: start, end: end, label: label)
+        case .chapter(let journeyID, let title, let location):
+            if let id {
+                try await library.restoreChapter(
+                    id: id, journeyID: journeyID, title: title, location: location)
+                return id
+            }
+            return try await library.addChapter(
+                journeyID: journeyID, title: title, location: location)
         }
     }
 }

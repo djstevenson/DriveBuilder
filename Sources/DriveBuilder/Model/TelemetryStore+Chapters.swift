@@ -47,8 +47,13 @@ extension TelemetryStore {
         return chapters
     }
 
-    /// Inserts one chapter marker for `journeyID`.
-    func insertChapter(journeyID: Int64, title: String, location: TrackLocation) throws {
+    /// Inserts one chapter marker for `journeyID`, returning its id. An `id`
+    /// puts back a deleted chapter as it was (for undo); nil takes the next
+    /// free one.
+    @discardableResult
+    func insertChapter(
+        journeyID: Int64, title: String, location: TrackLocation, id: Int64? = nil
+    ) throws -> Int64 {
         let database = try open(flags: SQLITE_OPEN_READWRITE)
         defer { sqlite3_close(database) }
         try createChaptersTableIfNeeded(database)
@@ -57,7 +62,10 @@ extension TelemetryStore {
         guard
             sqlite3_prepare_v2(
                 database,
-                "INSERT INTO chapters (journey_id, title, latitude, longitude) VALUES (?, ?, ?, ?)",
+                """
+                INSERT INTO chapters (journey_id, title, latitude, longitude, id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
                 -1, &statement, nil)
                 == SQLITE_OK
         else {
@@ -68,10 +76,19 @@ extension TelemetryStore {
         sqlite3_bind_int64(statement, 1, journeyID)
         sqlite3_bind_text(statement, 2, title, -1, Self.transient)
         Self.bind(location, to: statement, at: 3)
+        if let id {
+            sqlite3_bind_int64(statement, 5, id)
+        } else {
+            sqlite3_bind_null(statement, 5)
+        }
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
+            if let id, sqlite3_extended_errcode(database) == Self.constraintPrimaryKey {
+                throw TelemetryStoreError.rowExists(table: "chapters", id: id)
+            }
             throw TelemetryStoreError.queryFailed(message: Self.lastErrorMessage(database))
         }
+        return sqlite3_last_insert_rowid(database)
     }
 
     /// Rewrites one chapter marker's fields.

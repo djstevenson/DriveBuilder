@@ -255,9 +255,23 @@ package struct JourneyLibrary: Sendable {
     /// Adds one chapter marker for `journeyID`, starting where the drive
     /// passes `location`.
     @concurrent
-    package func addChapter(journeyID: Int64, title: String, location: TrackLocation) async throws {
+    @discardableResult
+    package func addChapter(
+        journeyID: Int64, title: String, location: TrackLocation
+    ) async throws -> Int64 {
         try TelemetryStore(path: databasePath).insertChapter(
             journeyID: journeyID, title: title, location: location)
+    }
+
+    /// Puts back a deleted chapter marker under its old id, as undoing the
+    /// delete. Throws `TelemetryStoreError.rowExists` if the id's been
+    /// taken since.
+    @concurrent
+    package func restoreChapter(
+        id: Int64, journeyID: Int64, title: String, location: TrackLocation
+    ) async throws {
+        try TelemetryStore(path: databasePath).insertChapter(
+            journeyID: journeyID, title: title, location: location, id: id)
     }
 
     /// Rewrites one chapter marker's fields.

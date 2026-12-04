@@ -280,11 +280,11 @@ struct JourneyDetailView: View {
                 Task { await reload(.routeMapLabels) }
             }
         case .addChapter:
-            ChapterForm(journey: journey, databasePath: path, placement: placement) {
+            ChapterForm(journey: journey, editor: editor, placement: placement) {
                 Task { await reload(.chapters) }
             }
         case .editChapter(let chapter):
-            ChapterForm(journey: journey, databasePath: path, chapter: chapter, placement: placement) {
+            ChapterForm(journey: journey, editor: editor, chapter: chapter, placement: placement) {
                 Task { await reload(.chapters) }
             }
         case .addCameraOverride(let start, let end):
@@ -330,7 +330,7 @@ struct JourneyDetailView: View {
                     id: label.id, .init(label), named: "Delete Route Map Label")
                 await reload(.routeMapLabels)
             case .chapter(let chapter):
-                try await library.deleteChapter(id: chapter.id)
+                try await editor.delete(id: chapter.id, .init(chapter), named: "Delete Chapter")
                 await reload(.chapters)
             case .cameraOverride(let cameraOverride):
                 try await editor.delete(

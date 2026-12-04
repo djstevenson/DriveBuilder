@@ -886,7 +886,7 @@ struct TelemetryStore {
     /// Binds `value` to parameter `index`, or NULL for nil.
     /// SQLite's `SQLITE_CONSTRAINT_PRIMARYKEY` extended result code, a C
     /// macro expression Swift doesn't import.
-    private static let constraintPrimaryKey = SQLITE_CONSTRAINT | (6 << 8)
+    static let constraintPrimaryKey = SQLITE_CONSTRAINT | (6 << 8)
 
     private static func bind(_ value: Int64?, to statement: OpaquePointer?, at index: Int32) {
         if let value {
