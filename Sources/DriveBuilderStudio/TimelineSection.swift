@@ -78,7 +78,9 @@ struct TimelineSection: View {
             edit(selection)
             return .handled
         }
-        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+        // The Mac's delete (backspace) key sends U+007F, not the U+0008 of
+        // `.delete`; forward delete is `.deleteForward`.
+        .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
             guard let selection = model.selection else { return .ignored }
             delete(selection)
             return .handled
