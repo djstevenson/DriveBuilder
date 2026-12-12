@@ -194,6 +194,20 @@ struct FinalVideoComposer {
     /// progress bar; when nil the CLI's periodic stdout report is used instead.
     var progressHandler: (@Sendable (Double) -> Void)?
 
+    /// Benchmarking knobs for `final-benchmark`; a real render leaves them
+    /// alone. `exportDriveWindow` exports only that stretch of the drive
+    /// (start and length in drive seconds), without chapters;
+    /// `dialsFileOverride` reads the dials from that one movie as is
+    /// instead of through `DialsMovie`; `cameraSlotOverlay` false leaves
+    /// out the Core Animation track (the camera slot's shadow and labels).
+    var exportDriveWindow: (start: Double, seconds: Double)?
+    var dialsFileOverride: URL?
+    var cameraSlotOverlay = true
+    var exportPreset = AVAssetExportPresetHEVCHighestQuality
+    /// Composites the frames without encoding or writing anything.
+    var compositeOnly = false
+    var compositePixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+
     struct MissingClipError: Error, CustomStringConvertible {
         let url: URL
         var description: String {
@@ -343,7 +357,12 @@ struct FinalVideoComposer {
 
         let intro = try await loadClip(at: introURL)
         let routeMap = try await loadClip(at: routeMapURL)
-        let dials = try await loadClip(at: dialsURL, dials: true)
+        let dials =
+            if let dialsFileOverride {
+                try await loadClip(at: dialsFileOverride)
+            } else {
+                try await loadClip(at: dialsURL, dials: true)
+            }
         let outro = try await loadClip(at: outroURL)
 
         let timescale: CMTimeScale = 600
@@ -743,8 +762,8 @@ struct FinalVideoComposer {
             let fades = joinRamps + ramps
             return [
                 layerInstruction(
-                    track: trackA, clip: dials, placement: dialsPlacement, opacityRamps: fades),
-                shadowLayerInstruction(opacityRamps: fades),
+                    track: trackA, clip: dials, placement: dialsPlacement, opacityRamps: fades)
+            ] + (cameraSlotOverlay ? [shadowLayerInstruction(opacityRamps: fades)] : []) + [
                 layerInstruction(
                     track: rearTrack, clip: firstSegment.rear, placement: rearPlacement,
                     opacityRamps: fades, slide: rearSlide, laterClips: laterRears),
@@ -912,7 +931,7 @@ struct FinalVideoComposer {
         // ambiguity.
         let videoComposition = AVVideoComposition(
             configuration: .init(
-                animationTool: shadowAnimationTool,
+                animationTool: cameraSlotOverlay ? shadowAnimationTool : nil,
                 colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
                 colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2,
                 colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
@@ -926,17 +945,43 @@ struct FinalVideoComposer {
                 outroEnd.seconds, Int(renderSize.width), Int(renderSize.height),
                 framesPerSecond))
 
+        if compositeOnly, let window = exportDriveWindow {
+            let reader = try AVAssetReader(asset: composition)
+            reader.timeRange = CMTimeRange(
+                start: finalTime(atDriveSeconds: window.start, in: placed, timescale: timescale),
+                duration: CMTime(seconds: window.seconds / driveSpeed, preferredTimescale: timescale))
+            let output = AVAssetReaderVideoCompositionOutput(
+                videoTracks: try await composition.loadTracks(withMediaType: .video),
+                videoSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: compositePixelFormat
+                ])
+            output.videoComposition = videoComposition
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+            reader.startReading()
+            while output.copyNextSampleBuffer() != nil {}
+            if reader.status == .failed, let error = reader.error { throw error }
+            return
+        }
+
         if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
             try FileManager.default.removeItem(at: url)
         }
         guard
             let session = AVAssetExportSession(
-                asset: composition, presetName: AVAssetExportPresetHEVCHighestQuality)
+                asset: composition, presetName: exportPreset)
         else {
             throw CompositionError(message: "Could not create the export session.")
         }
         session.videoComposition = videoComposition
         session.audioMix = audioMix
+        if let window = exportDriveWindow {
+            let start = finalTime(
+                atDriveSeconds: window.start, in: placed, timescale: timescale)
+            session.timeRange = CMTimeRange(
+                start: start,
+                duration: CMTime(seconds: window.seconds / driveSpeed, preferredTimescale: timescale))
+        }
 
         // A full-length export takes many minutes, so report progress
         // periodically while it runs: to the handler when a front end
@@ -959,6 +1004,7 @@ struct FinalVideoComposer {
         }
         defer { monitor.cancel() }
         try await session.export(to: url, as: .mov)
+        guard exportDriveWindow == nil else { return }
 
         // The chapter list goes on afterwards: an export session can't
         // carry one, and adding it only appends to the finished file.

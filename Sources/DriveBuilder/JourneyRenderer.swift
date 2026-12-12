@@ -646,6 +646,25 @@ package struct JourneyRenderer: Sendable {
         progress: RenderProgressHandler?
     ) async throws -> URL {
         progress?(.preparing)
+        var composer = try finalComposer(
+            driveSpeed: driveSpeed, routeMapSpeed: routeMapSpeed, annotations: annotations,
+            driveSegmentSeconds: driveSegmentSeconds)
+        if let progress {
+            composer.progressHandler = { fraction in progress(.fraction(fraction)) }
+        }
+        let url = try makeOutputDirectory().appending(path: "\(name).mov")
+        return try await write(url, preview: driveSegmentSeconds != nil) {
+            try await composer.writeMovie(to: url)
+        }
+    }
+
+    /// The composer for the final video (or a sped-up version), set up
+    /// with the journey's clips, segments, overrides, chapters, and
+    /// (optionally) annotations, ready to write.
+    func finalComposer(
+        driveSpeed: Double = 1, routeMapSpeed: Double = 1, annotations: Bool = true,
+        driveSegmentSeconds: Double? = nil
+    ) throws -> FinalVideoComposer {
         let journeyDirectory = try journeyDirectory()
         let outputDirectory = try makeOutputDirectory()
 
@@ -705,13 +724,7 @@ package struct JourneyRenderer: Sendable {
                         at: annotation.endLocation, for: "Annotation \"\(annotation.video)\""))
             }
         }
-        if let progress {
-            composer.progressHandler = { fraction in progress(.fraction(fraction)) }
-        }
-        let url = outputDirectory.appending(path: "\(name).mov")
-        return try await write(url, preview: driveSegmentSeconds != nil) {
-            try await composer.writeMovie(to: url)
-        }
+        return composer
     }
 
     /// The whole programme in order — intro, route map, dials, every

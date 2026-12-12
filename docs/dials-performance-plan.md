@@ -372,3 +372,29 @@ table at the end of this file as we go.
 | 2026-12-12 | E4 full length | full, 1/2/4 writers | all 116 659 | internal | 534 / 995 / 1295 | 218 / 117 / 90 s; flat windows |
 | 2026-12-12 | E4 correctness | 1 vs 4 writers | 10k from 0 | internal | — | all frames bit-identical |
 | 2026-12-12 | E4 real render (David, Studio) | A354 dials: main vs 4 writers | all | external QLC / internal | — | 5:57 (main, external) → 2:47 (external, 2.1×) → 1:41 (internal, 3.5×) |
+
+## Final export after E4
+
+Measured with the hidden `final-benchmark` command on A354, internal SSD.
+Each run exported a 120 s stretch of the drive (drive seconds 300–420).
+
+| Variant | fps | Notes |
+|---|---|---|
+| chunked dials (as built) | 192 | |
+| dials.mov opened as one movie | 192 | chunking costs nothing |
+| chunked, no Core Animation overlay | 193 | the shadow/labels cost nothing |
+| 2 / 3 exports at once | 100 + 100 / 3 × 67 | shared ~200 fps cap |
+| plain HEVC transcode of front.mov | 187 | same cap with no composition at all |
+| front.mov decode only, native 10-bit | 735 | 8-bit output conversion: ~180 |
+| raw HEVC 4K encode: default / speed priority | 190 / 310 | 2 writers add nothing |
+| H.264 / ProRes 422 / HEVC 1080p presets | 171 / 77 / 147 | |
+| composite only (reader output), 10-bit / 8-bit | 139 / 68 | slower than the export session |
+
+The final export is limited by the 4K HEVC encoder at its default speed,
+not by the dials, the overlay, decoding, or the disk. The only lever is
+`kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality`, which is
+about 1.6× faster as raw encoding speed. It costs ~1.3 dB PSNR (SSIM
+0.941 → 0.924) at the same bitrate. AVAssetExportSession can't set it,
+and a reader-composition pull loop is slower than the export session, so
+using it would mean parallel readers feeding one writer. That's not
+pursued for now.
