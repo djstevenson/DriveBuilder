@@ -1,4 +1,5 @@
 import AVKit
+import DriveBuilder
 import SwiftUI
 
 /// In-app preview of a rendered clip. Alpha-channel components (dials,
@@ -27,8 +28,14 @@ struct MoviePlayerView: View {
             VideoPlayer(player: player)
                 .frame(minWidth: 960, minHeight: 540)
         }
-        .onAppear {
-            let player = AVPlayer(url: url)
+        .task {
+            // dials.mov may be a reference to chunk movies; read those from
+            // wherever the journey now is (see `DialsMovie`).
+            let asset: AVAsset =
+                url.lastPathComponent == "dials.mov"
+                ? ((try? await DialsMovie.asset(at: url)) ?? AVURLAsset(url: url))
+                : AVURLAsset(url: url)
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             self.player = player
             player.play()
         }

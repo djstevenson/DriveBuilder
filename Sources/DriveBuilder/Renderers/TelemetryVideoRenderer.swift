@@ -252,51 +252,94 @@ struct TelemetryVideoRenderer {
     ///
     /// `frameLimit` counts output frames, matching how the zoomed map's own
     /// standalone command interprets it.
+    ///
+    /// With `writers` above 1, the frames go to that many chunk movies
+    /// written at once, each on its own hardware encoder, and `url` becomes
+    /// a reference movie playing them in order (see `DialsMovie`).
     func writeMovie(
         to url: URL,
         frameLimit: Int? = nil,
         concurrency: Int = ProcessInfo.processInfo.activeProcessorCount,
+        writers: Int = 1,
         progress: RenderProgressHandler? = nil
     ) async throws {
         var frames = expandedRecords
         if let frameLimit, frameLimit < frames.count {
             frames = Array(frames.prefix(frameLimit))
         }
+        let frameCount = frames.count
+        // No more writers than frames, so no chunk is empty.
+        let writers = max(1, min(writers, frameCount))
 
         print(
-            "\(Self.dialName): \(records.count) telemetry records, rendering \(frames.count) "
+            "\(Self.dialName): \(records.count) telemetry records, rendering \(frameCount) "
                 + "composited \(width)x\(height) frames at \(ProgressMapZoomedRenderer.framesPerSecond) fps.")
 
         let artwork = try makeArtwork(frames: frames)
         print(
             String(
-                format: "  %d zoomed-map tiles at %.2f m/px, %d-way compositing",
-                artwork.zoomedTiles.count, progressMapZoomed.metresPerPixel, concurrency))
+                format: "  %d zoomed-map tiles at %.2f m/px, %d-way compositing, %d writer(s)",
+                artwork.zoomedTiles.count, progressMapZoomed.metresPerPixel, concurrency,
+                writers))
 
-        var writer = AlphaMovieWriter(
-            url: url, width: width, height: height,
-            framesPerSecond: ProgressMapZoomedRenderer.framesPerSecond)
-        writer.concurrency = concurrency
+        @Sendable func report(_ done: Int) {
+            progress?(.fraction(Double(done) / Double(max(frameCount, 1))))
+            guard done % 1000 == 0 || done == frameCount else { return }
+            FileHandle.standardError.write(Data("  \(done)/\(frameCount) frames\n".utf8))
+        }
 
         let started = ContinuousClock.now
-        try await writer.write(
-            frameCount: frames.count,
-            progress: { done in
-                progress?(.fraction(Double(done) / Double(max(frames.count, 1))))
-                guard done % 1000 == 0 || done == frames.count else { return }
-                FileHandle.standardError.write(Data("  \(done)/\(frames.count) frames\n".utf8))
-            },
-            drawFrame: { index, context in
-                draw(frameIndex: index, into: context, artwork: artwork)
-            })
+        let stats: AlphaMovieWriterStats
+        if writers == 1 {
+            var writer = AlphaMovieWriter(
+                url: url, width: width, height: height,
+                framesPerSecond: ProgressMapZoomedRenderer.framesPerSecond)
+            writer.concurrency = concurrency
+            stats = try await writer.write(
+                frameCount: frameCount,
+                progress: report,
+                drawFrame: { index, context in
+                    draw(frameIndex: index, into: context, artwork: artwork)
+                })
+        } else {
+            let chunks = DialsMovie.chunkURLs(beside: url, count: writers)
+            try FileManager.default.createDirectory(
+                at: DialsMovie.chunkDirectory(beside: url), withIntermediateDirectories: true)
+            var writer = ChunkedAlphaMovieWriter(
+                urls: chunks, width: width, height: height,
+                framesPerSecond: ProgressMapZoomedRenderer.framesPerSecond)
+            writer.concurrency = concurrency
+            (stats, _) = try await writer.write(
+                frameCount: frameCount,
+                progress: report,
+                drawFrame: { index, context in
+                    draw(frameIndex: index, into: context, artwork: artwork)
+                })
+            // Last, so a dials.mov on disk means every chunk is complete.
+            try await DialsMovie.writeReference(to: url, chunks: chunks)
+        }
 
         let elapsed = started.duration(to: .now)
         let seconds = elapsed / .seconds(1)
         print(
             String(
                 format: "  wrote %.1fs of %dx%d ProRes 4444 in %.1fs (%.3f ms/frame) to %@",
-                Double(frames.count) / Double(ProgressMapZoomedRenderer.framesPerSecond),
-                width, height, seconds, seconds * 1000 / Double(max(frames.count, 1)),
+                Double(frameCount) / Double(ProgressMapZoomedRenderer.framesPerSecond),
+                width, height, seconds, seconds * 1000 / Double(max(frameCount, 1)),
                 url.path(percentEncoded: false)))
+        // Which side limited the render: see `AlphaMovieWriterStats`.
+        print(
+            String(
+                format: "  waits (summed over writers): encoder %.1fs, drawing %.1fs; drawing used %.1f cores; "
+                    + "finish %.1fs",
+                stats.encoderWait.seconds, stats.drawWait.seconds,
+                stats.drawTime.seconds / max(seconds, .leastNonzeroMagnitude),
+                stats.finishTime.seconds))
+        if stats.windowSeconds.count >= 3 {
+            let rates = stats.windowSeconds.map {
+                String(format: "%.0f", Double(stats.windowSize) / $0)
+            }
+            print("  fps per \(stats.windowSize) frames: \(rates.joined(separator: " "))")
+        }
     }
 }

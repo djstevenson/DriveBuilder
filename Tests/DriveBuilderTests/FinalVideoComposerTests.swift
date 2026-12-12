@@ -545,3 +545,37 @@ func chaptersAtTheSameMomentFailTheRender() async throws {
     #expect(Array(data[2..<7]) == Array("Café".utf8))
     #expect(Array(data.suffix(12)) == [0, 0, 0, 12, 0x65, 0x6E, 0x63, 0x64, 0, 0, 1, 0])
 }
+
+@Test(.timeLimit(.minutes(2)))
+func chunkedDialsPlayInOrderAcrossTheChunkBoundary() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try await writeCommonClips(in: directory)
+
+    // dials.mov as two chunks, red then green (frames 0-119, 120-239),
+    // in place of the single transparent file.
+    let dialsURL = directory.appending(path: "dials.mov")
+    try DialsMovie.removeOutputs(at: dialsURL)
+    let chunks = DialsMovie.chunkURLs(beside: dialsURL, count: 2)
+    try FileManager.default.createDirectory(
+        at: DialsMovie.chunkDirectory(beside: dialsURL), withIntermediateDirectories: true)
+    let writer = ChunkedAlphaMovieWriter(urls: chunks, width: 64, height: 196, framesPerSecond: 30)
+    _ = try await writer.write(frameCount: 240) { index, context in
+        context.setFillColor(index < 120 ? red : green)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 196))
+    }
+    try await DialsMovie.writeReference(to: dialsURL, chunks: chunks)
+
+    let output = directory.appending(path: "final.mov")
+    try await composer(in: directory).writeMovie(to: output)
+
+    // The dial column keeps its size (never enlarged), right-aligned 20 px
+    // in and centred vertically: x 3756-3820. dials.mov's 0 s is the final
+    // video's 1 s, so the chunk boundary (frame 120, 4 s) falls at 5 s.
+    let dialsMiddle = (3788, 1080)
+    for (seconds, colour) in [(2.0, [255, 0, 0]), (4.9, [255, 0, 0]), (5.1, [0, 255, 0]), (7.0, [0, 255, 0])] {
+        let image = try await frame(of: output, at: seconds)
+        let pixel = try rgb(image, dialsMiddle.0, dialsMiddle.1)
+        #expect(isClose(pixel, to: colour), "\(seconds)s: \(pixel)")
+    }
+}

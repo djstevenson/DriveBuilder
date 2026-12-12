@@ -370,6 +370,9 @@ package struct JourneyRenderer: Sendable {
     /// check of the final video's first N seconds; overrides `frameLimit`
     /// for dials.mov, whose frame rate the caller needn't know.
     package var dialsSecondsLimit: Double?
+    /// How many chunk movies dials.mov is written as at once, each on its
+    /// own hardware encoder (see `DialsMovie`); 1 writes a single file.
+    package var dialsWriterCount = DialsMovie.defaultWriterCount
 
     package init(journeyID: Int64, databasePath: String) {
         self.journeyID = journeyID
@@ -445,8 +448,29 @@ package struct JourneyRenderer: Sendable {
     @concurrent
     package func renderDials(progress: RenderProgressHandler? = nil) async throws -> URL {
         progress?(.preparing)
-        let records = try records()
         let outputDirectory = try makeOutputDirectory()
+        let renderer = try dialsRenderer()
+        let url = outputDirectory.appending(path: "dials.mov")
+        let limit =
+            dialsSecondsLimit.map {
+                Int(($0 * Double(ProgressMapZoomedRenderer.framesPerSecond)).rounded(.up))
+            } ?? frameLimit
+        // Clear out the previous render, single file or chunks, so a failed
+        // render can't leave new chunks beside an old dials.mov.
+        try DialsMovie.removeOutputs(at: url)
+        do {
+            return try await write(url, preview: limit != nil) {
+                try await renderer.writeMovie(
+                    to: url, frameLimit: limit, writers: dialsWriterCount, progress: progress)
+            }
+        } catch {
+            try? DialsMovie.removeOutputs(at: url)
+            throw error
+        }
+    }
+
+    /// The renderer behind dials.mov, also used by the dials benchmark.
+    func dialsRenderer() throws -> TelemetryVideoRenderer {
         var tileRenderer = MaprenderTileRenderer(directory: URL(filePath: mapDirectory))
         tileRenderer.scaleFactor =
             Double(Self.defaultMapPixelSize) / ProgressMapRenderer.designPixelSize
@@ -455,21 +479,13 @@ package struct JourneyRenderer: Sendable {
         // starts and cuts straight from each segment to the next, so the
         // final composition lays it under the footage as is. Elapsed time
         // and distance count from its start.
-        let drive = try driveFrames(from: records)
-        let renderer = TelemetryVideoRenderer(
+        let drive = try driveFrames(from: try records())
+        return TelemetryVideoRenderer(
             records: drive,
             syncedRecords: drive,
             dialPixelSize: Self.defaultDialPixelSize,
             mapPixelSize: Self.defaultMapPixelSize,
             tileRenderer: tileRenderer)
-        let url = outputDirectory.appending(path: "dials.mov")
-        let limit =
-            dialsSecondsLimit.map {
-                Int(($0 * Double(ProgressMapZoomedRenderer.framesPerSecond)).rounded(.up))
-            } ?? frameLimit
-        return try await write(url, preview: limit != nil) {
-            try await renderer.writeMovie(to: url, frameLimit: limit, progress: progress)
-        }
     }
 
     /// The route overview map: `output/route_map.mov`. The labels popping
@@ -630,6 +646,25 @@ package struct JourneyRenderer: Sendable {
         progress: RenderProgressHandler?
     ) async throws -> URL {
         progress?(.preparing)
+        var composer = try finalComposer(
+            driveSpeed: driveSpeed, routeMapSpeed: routeMapSpeed, annotations: annotations,
+            driveSegmentSeconds: driveSegmentSeconds)
+        if let progress {
+            composer.progressHandler = { fraction in progress(.fraction(fraction)) }
+        }
+        let url = try makeOutputDirectory().appending(path: "\(name).mov")
+        return try await write(url, preview: driveSegmentSeconds != nil) {
+            try await composer.writeMovie(to: url)
+        }
+    }
+
+    /// The composer for the final video (or a sped-up version), set up
+    /// with the journey's clips, segments, overrides, chapters, and
+    /// (optionally) annotations, ready to write.
+    func finalComposer(
+        driveSpeed: Double = 1, routeMapSpeed: Double = 1, annotations: Bool = true,
+        driveSegmentSeconds: Double? = nil
+    ) throws -> FinalVideoComposer {
         let journeyDirectory = try journeyDirectory()
         let outputDirectory = try makeOutputDirectory()
 
@@ -689,13 +724,7 @@ package struct JourneyRenderer: Sendable {
                         at: annotation.endLocation, for: "Annotation \"\(annotation.video)\""))
             }
         }
-        if let progress {
-            composer.progressHandler = { fraction in progress(.fraction(fraction)) }
-        }
-        let url = outputDirectory.appending(path: "\(name).mov")
-        return try await write(url, preview: driveSegmentSeconds != nil) {
-            try await composer.writeMovie(to: url)
-        }
+        return composer
     }
 
     /// The whole programme in order — intro, route map, dials, every
