@@ -4,8 +4,10 @@ Status (2026-12-12, branch `feature/dials-benchmark`): phase 0 done; **E4
 adopted**. Dials render as 4 concurrent chunk movies: A496 in 90 s instead of
 218 s on the internal SSD (2.42×), bit-identical frames. David keeps the
 current journey on the internal SSD, so that's the drive to optimise for
-(the external QLC drive wasn't tested). Left to check on a real journey:
-final export time reading chunks vs a single dials.mov. See "E4 results"
+(the external QLC drive wasn't tested). Confirmed on a real journey by David: A354's dials
+took 5:57 on main (external drive), 2:47 with 4 writers on the external
+drive, and 1:41 on the internal SSD. Still worth a glance: final export
+time reading chunks vs a single dials.mov. See "E4 results"
 and "E4 as built".
 
 Running the benchmark (release build; artwork takes ~40 s for A496, built
@@ -369,3 +371,4 @@ table at the end of this file as we go.
 | 2026-12-12 | E4 screen | full, 1/2/3/4 writers | 10k from 0 | internal | 520 / 989 / 1133 / 1297 | 3 repeats |
 | 2026-12-12 | E4 full length | full, 1/2/4 writers | all 116 659 | internal | 534 / 995 / 1295 | 218 / 117 / 90 s; flat windows |
 | 2026-12-12 | E4 correctness | 1 vs 4 writers | 10k from 0 | internal | — | all frames bit-identical |
+| 2026-12-12 | E4 real render (David, Studio) | A354 dials: main vs 4 writers | all | external QLC / internal | — | 5:57 (main, external) → 2:47 (external, 2.1×) → 1:41 (internal, 3.5×) |
