@@ -10,7 +10,8 @@ import Synchronization
 /// at time zero in its own file, and the files are meant to be played back
 /// to back (nothing joins them), so each frame is written to disk once.
 ///
-/// Experimental: see docs/dials-performance-plan.md, E4.
+/// Used for dials.mov (see `DialsMovie`); measured in
+/// docs/dials-performance-plan.md, E4.
 struct ChunkedAlphaMovieWriter {
     /// One per chunk, in playback order.
     let urls: [URL]
@@ -38,8 +39,12 @@ struct ChunkedAlphaMovieWriter {
     /// the frame's index in the whole sequence, with the same contract as
     /// `AlphaMovieWriter.write`. Returns stats for the whole write (waits
     /// and times summed over the chunks' writers) and for each chunk.
+    ///
+    /// `progress` gets the number of frames finished across all chunks,
+    /// from whichever chunk's task finished one.
     func write(
         frameCount: Int,
+        progress: (@Sendable (Int) -> Void)? = nil,
         drawFrame: @escaping (Int, CGContext) -> Void
     ) async throws -> (combined: AlphaMovieWriterStats, chunks: [AlphaMovieWriterStats]) {
         let started = ContinuousClock.now
@@ -69,8 +74,9 @@ struct ChunkedAlphaMovieWriter {
                     let stats = try await chunkWriter.write(
                         frameCount: range.count,
                         progress: { done in
-                            windows.add(done - last)
+                            let total = windows.add(done - last)
                             last = done
+                            progress?(total)
                         },
                         drawFrame: { index, context in
                             draw(range.lowerBound + index, context)
@@ -117,7 +123,9 @@ private final class WindowCounter: Sendable {
         state = Mutex(State(windowStarted: started))
     }
 
-    func add(_ frames: Int) {
+    /// Adds frames just finished; returns the total finished so far.
+    @discardableResult
+    func add(_ frames: Int) -> Int {
         state.withLock { state in
             for _ in 0..<max(0, frames) {
                 state.done += 1
@@ -127,6 +135,7 @@ private final class WindowCounter: Sendable {
                     state.windowStarted = now
                 }
             }
+            return state.done
         }
     }
 

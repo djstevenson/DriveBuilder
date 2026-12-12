@@ -1,10 +1,12 @@
 # Dials render speed: experiment plan
 
-Status (2026-12-12, branch `feature/dials-benchmark`): phase 0 done; E4
-screened and run full-length on the internal SSD: **4 writers render A496 in
-90 s instead of 218 s (2.42×), with bit-identical frames**. Still to do for
-E4: the external-drive run, and the final export reading chunks. See "E4
-results" below.
+Status (2026-12-12, branch `feature/dials-benchmark`): phase 0 done; **E4
+adopted**. Dials render as 4 concurrent chunk movies: A496 in 90 s instead of
+218 s on the internal SSD (2.42×), bit-identical frames. David keeps the
+current journey on the internal SSD, so that's the drive to optimise for
+(the external QLC drive wasn't tested). Left to check on a real journey:
+final export time reading chunks vs a single dials.mov. See "E4 results"
+and "E4 as built".
 
 Running the benchmark (release build; artwork takes ~40 s for A496, built
 once per invocation):
@@ -281,6 +283,29 @@ including every chunk boundary.
   frame-check `final.mov` at the chunk boundaries.
 - **Writer count:** 2 gives most of the gain with half the disk rate; 4
   is best on the internal SSD. Choose after the drive test.
+
+### E4 as built (2026-12-12)
+
+- `DialsMovie` (Renderers/DialsMovie.swift): dials.mov is a few-KB
+  QuickTime **reference movie** playing `dials-chunks/dials.0.mov` …
+  `dials.3.mov`, written last, so its presence means the chunks are
+  complete. Render records, staleness checks, the status grid, Studio's
+  player and QuickTime Player all keep working with the dials.mov name.
+- AVFoundation stores the references as **absolute** file URLs (tried
+  storage and relative-URL variants: always absolute), so a moved journey
+  breaks them. `DialsMovie.asset(at:)` builds the sequence (an
+  `AVMutableComposition`; an in-memory `AVMutableMovie` fails as a
+  composition source with -12780) from the chunks beside dials.mov, and
+  rewrites a stale reference movie, keeping its modification date.
+  `FinalVideoComposer` and Studio's player read dials through it.
+- `JourneyRenderer.dialsWriterCount` (default 4) and `Dials --writers`
+  (1 = the old single file). A render first removes the previous dials
+  (single file or chunks) and cleans up after a failure. Old single-file
+  renders still work as before.
+- Tests: chunk ranges, chunk ordering, playback across chunk boundaries
+  via the reference movie and via `asset(at:)`, a moved folder (plays,
+  reference repaired, date kept), and a real final-video composition with
+  red/green chunks either side of the boundary.
 
 ## Phase 3: a different codec (separate experiment, quality risk)
 

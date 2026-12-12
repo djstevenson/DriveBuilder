@@ -279,7 +279,7 @@ struct FinalVideoComposer {
     private struct Clip {
         // An AVAssetTrack doesn't retain its asset, so the clip must keep
         // the asset alive itself or later track operations fail with -11800.
-        let asset: AVURLAsset
+        let asset: AVAsset
         let track: AVAssetTrack
         let duration: CMTime
         /// Display size: `AVAssetTrack.naturalSize` is the raw encoded size,
@@ -289,11 +289,13 @@ struct FinalVideoComposer {
         let preferredTransform: CGAffineTransform
     }
 
-    private func loadClip(at url: URL) async throws -> Clip {
+    /// `dials` reads the movie through `DialsMovie`, which plays a chunked
+    /// render's chunks from wherever the journey's folder now is.
+    private func loadClip(at url: URL, dials: Bool = false) async throws -> Clip {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
             throw MissingClipError(url: url)
         }
-        let asset = AVURLAsset(url: url)
+        let asset: AVAsset = dials ? try await DialsMovie.asset(at: url) : AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw CompositionError(message: "No video track in \(url.lastPathComponent).")
         }
@@ -341,7 +343,7 @@ struct FinalVideoComposer {
 
         let intro = try await loadClip(at: introURL)
         let routeMap = try await loadClip(at: routeMapURL)
-        let dials = try await loadClip(at: dialsURL)
+        let dials = try await loadClip(at: dialsURL, dials: true)
         let outro = try await loadClip(at: outroURL)
 
         let timescale: CMTimeScale = 600

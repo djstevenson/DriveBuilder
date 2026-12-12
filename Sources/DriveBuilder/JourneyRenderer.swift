@@ -370,6 +370,9 @@ package struct JourneyRenderer: Sendable {
     /// check of the final video's first N seconds; overrides `frameLimit`
     /// for dials.mov, whose frame rate the caller needn't know.
     package var dialsSecondsLimit: Double?
+    /// How many chunk movies dials.mov is written as at once, each on its
+    /// own hardware encoder (see `DialsMovie`); 1 writes a single file.
+    package var dialsWriterCount = DialsMovie.defaultWriterCount
 
     package init(journeyID: Int64, databasePath: String) {
         self.journeyID = journeyID
@@ -452,8 +455,17 @@ package struct JourneyRenderer: Sendable {
             dialsSecondsLimit.map {
                 Int(($0 * Double(ProgressMapZoomedRenderer.framesPerSecond)).rounded(.up))
             } ?? frameLimit
-        return try await write(url, preview: limit != nil) {
-            try await renderer.writeMovie(to: url, frameLimit: limit, progress: progress)
+        // Clear out the previous render, single file or chunks, so a failed
+        // render can't leave new chunks beside an old dials.mov.
+        try DialsMovie.removeOutputs(at: url)
+        do {
+            return try await write(url, preview: limit != nil) {
+                try await renderer.writeMovie(
+                    to: url, frameLimit: limit, writers: dialsWriterCount, progress: progress)
+            }
+        } catch {
+            try? DialsMovie.removeOutputs(at: url)
+            throw error
         }
     }
 
