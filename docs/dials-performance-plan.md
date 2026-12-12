@@ -1,8 +1,9 @@
 # Dials render speed: experiment plan
 
 Status: phase 0 done (2026-12-12, branch `feature/dials-benchmark`); see
-"Phase 0 findings" below. Next: settle the fast/slow state question, then
-E4.
+"Phase 0 findings" below. Clean baseline: ~530 fps full, 10k frames. Next:
+E4 (plus, optionally, one more test of the unexplained fast state with
+Chrome playing video).
 
 Running the benchmark (release build; artwork takes ~40 s for A496, built
 once per invocation):
@@ -151,6 +152,20 @@ the benchmark, or report setup time separately, so it doesn't swamp a
    ideally Chrome), then check the 10k screen gives consistent numbers.**
    If both states still appear, consider `powermetrics` (needs sudo) to
    watch the media engine's power state during a run.
+   **Follow-up with Chrome quit (same day):** runs are now steady but at
+   the *slow* level: full 527–536 fps, encode-only 517–526 fps, over many
+   repeats. So the ~780 fps fast state only ever appeared *while Chrome
+   was playing video*. Tried to reproduce it without Chrome, each A/B
+   alternated twice: simulated 4K HEVC playback at 30 fps
+   (`AVAssetReader` on the A496 front footage) gave +3% (543 vs 528);
+   a light or moderate Metal compute load (~1% or ~12% GPU busy) made no
+   difference. **The trigger is still unknown.** It could be worth ~45%,
+   so it's worth one test with real Chrome playback again, plus
+   `powermetrics` if it reappears.
+   **CPU load, rechecked cleanly:** four busy loops lift encode-only to
+   ~596 fps (+15%) but *not* the full render (515 vs 527), which already
+   keeps ~4 cores busy drawing. → Busy-looping the CPU isn't a usable trick.
+   The single-writer encode ceiling is ~600 fps; a full render gets ~530.
 5. **Full-length baseline (internal SSD):** 183 s, 637 fps average
    (mixture of both states), 1.21 MB/frame (~141 GB), no slowdown from the
    internal SSD.
@@ -276,4 +291,8 @@ table at the end of this file as we go.
 | 2026-12-12 | baseline | full | 10k from 0 | internal | 541 | slow state |
 | 2026-12-12 | CPU load | encode, idle vs 4 busy loops | 10k from 0 | internal | 468 vs 584 | 2 alternated pairs |
 | 2026-12-12 | state flip | full, from 0 / from 70k | 10k | internal | 767 / 778, then 765 / 524 | fast then slow, same windows |
-| 2026-12-12 | baseline | full | all 116 659 | internal | 637 | 535 for 50k frames, then 780 |
+| 2026-12-12 | baseline | full | all 116 659 | internal | 637 | 535 for 50k frames, then 780 (Chrome playing video) |
+| 2026-12-12 | clean baseline | full / encode, Chrome quit | 10k from 0 | internal | 533 / 521 | 4 repeats, steady |
+| 2026-12-12 | playback | full, with simulated 4K HEVC playback | 10k from 0 | internal | 528 vs 543 | +3% |
+| 2026-12-12 | GPU load | full / encode, none vs ~1% vs ~12% GPU | 10k from 0 | internal | ~527 all | no effect |
+| 2026-12-12 | CPU load | 4 busy loops, full / encode | 10k from 0 | internal | 527→515 / 521→596 | helps encode-only, not full |
