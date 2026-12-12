@@ -1,9 +1,10 @@
 # Dials render speed: experiment plan
 
-Status: phase 0 done (2026-12-12, branch `feature/dials-benchmark`); see
-"Phase 0 findings" below. Clean baseline: ~530 fps full, 10k frames. Next:
-E4 (plus, optionally, one more test of the unexplained fast state with
-Chrome playing video).
+Status (2026-12-12, branch `feature/dials-benchmark`): phase 0 done; E4
+screened and run full-length on the internal SSD: **4 writers render A496 in
+90 s instead of 218 s (2.42×), with bit-identical frames**. Still to do for
+E4: the external-drive run, and the final export reading chunks. See "E4
+results" below.
 
 Running the benchmark (release build; artwork takes ~40 s for A496, built
 once per invocation):
@@ -237,6 +238,50 @@ down. Frame-check the chunk boundaries in `final.mov`. Last time, trimmed
 lead-ins made ffmpeg read one frame off; here there's no trimming, but check
 anyway.
 
+### E4 results (2026-12-12)
+
+`ChunkedAlphaMovieWriter` (in `Renderers/`) runs N `AlphaMovieWriter`s
+in a task group, each on a contiguous chunk with 1/N of the drawing
+concurrency. Benchmark: `--writers 1 2 3 4` alternates them in one run.
+
+Screening, 10k frames, internal SSD, 3 repeats, medians:
+
+| Writers | Full | Encode-only | Per-chunk fps (full) |
+|---|---|---|---|
+| 1 | 520 | 511 | 520 |
+| 2 | 989 (1.90×) | 1003 | ~495 each |
+| 3 | 1133 (2.18×) | 1133 | ~378 each |
+| 4 | 1297 (2.49×) | 1334 | ~325 each |
+
+Two writers each get a full engine. A third and fourth share capacity: the
+total levels off around 1300 fps. Drawing still isn't the limit (7.6
+cores at 4 writers; draw waits ~0).
+
+Full length, A496 (116 659 frames, ~141 GB), internal SSD, one run each,
+per-10k-frame fps all flat (no slowdown over the run, unlike 2026-10's
+chunk-and-join attempt):
+
+| Writers | Time | fps | Speed-up |
+|---|---|---|---|
+| 1 | 218 s | 534 | — |
+| 2 | 117 s | 995 | 1.86× |
+| 4 | 90 s | 1295 | 2.42× |
+
+**Correctness:** 10k frames rendered with 1 writer and with 4; all 10 000
+decoded frames (BGRA, chunks played in order) are **bit-identical**,
+including every chunk boundary.
+
+**Open questions before adopting:**
+- **Output drive.** 4 writers produce ~1.5 GB/s. The Driving Videos QLC
+  drive probably can't sustain that once its SLC cache fills (and a
+  141 GB render will fill it). Needs a full-length run there, rested drive,
+  watching the per-window fps, or rendering dials to the internal SSD.
+- **Final export from chunks.** `FinalVideoComposer` must insert time ranges
+  from N chunk assets; time the export against single-file dials and
+  frame-check `final.mov` at the chunk boundaries.
+- **Writer count:** 2 gives most of the gain with half the disk rate; 4
+  is best on the internal SSD. Choose after the drive test.
+
 ## Phase 3: a different codec (separate experiment, quality risk)
 
 ### E5: HEVC with alpha
@@ -296,3 +341,6 @@ table at the end of this file as we go.
 | 2026-12-12 | playback | full, with simulated 4K HEVC playback | 10k from 0 | internal | 528 vs 543 | +3% |
 | 2026-12-12 | GPU load | full / encode, none vs ~1% vs ~12% GPU | 10k from 0 | internal | ~527 all | no effect |
 | 2026-12-12 | CPU load | 4 busy loops, full / encode | 10k from 0 | internal | 527→515 / 521→596 | helps encode-only, not full |
+| 2026-12-12 | E4 screen | full, 1/2/3/4 writers | 10k from 0 | internal | 520 / 989 / 1133 / 1297 | 3 repeats |
+| 2026-12-12 | E4 full length | full, 1/2/4 writers | all 116 659 | internal | 534 / 995 / 1295 | 218 / 117 / 90 s; flat windows |
+| 2026-12-12 | E4 correctness | 1 vs 4 writers | 10k from 0 | internal | — | all frames bit-identical |

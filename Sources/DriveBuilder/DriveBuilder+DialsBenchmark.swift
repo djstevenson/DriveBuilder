@@ -49,6 +49,11 @@ extension DriveBuilder {
         @Option(help: "Frames composited at once (the writer's batch size).")
         var drawConcurrency = ProcessInfo.processInfo.activeProcessorCount
 
+        @Option(
+            parsing: .upToNextOption,
+            help: "Concurrent writer counts to try in turn (encode and full modes); each writer writes a contiguous chunk to its own movie.")
+        var writers: [Int] = [1]
+
         @Option(help: "Frames per throughput window, to spot slowdowns over a run.")
         var window = 10_000
 
@@ -81,6 +86,7 @@ extension DriveBuilder {
             if repeats < 1 { throw ValidationError("--repeats must be at least 1.") }
             if start < 0 { throw ValidationError("--start can't be negative.") }
             if ringStride < 0 { throw ValidationError("--ring-stride can't be negative.") }
+            if writers.isEmpty || writers.contains(where: { $0 < 1 }) { throw ValidationError("--writers must be at least 1.") }
             if drawConcurrency < 1 { throw ValidationError("--draw-concurrency must be at least 1.") }
         }
 
@@ -109,7 +115,7 @@ extension DriveBuilder {
             print(
                 "dials-benchmark: journey \(telemetry.journeyID), \(frameCount) of "
                     + "\(allFrames.count) frames from \(start), \(renderer.width)x\(renderer.height), "
-                    + "\(drawConcurrency)-way drawing, output \(output)")
+                    + "\(drawConcurrency)-way drawing, writers \(writers.map(String.init).joined(separator: "/")), output \(output)")
 
             let setupStarted = ContinuousClock.now
             let artwork = try renderer.makeArtwork(frames: frameRecords)
@@ -138,11 +144,15 @@ extension DriveBuilder {
             let csv = CSVLog(url: outputDirectory.appending(path: "benchmarks.csv"))
             for repeatIndex in 1...repeats {
                 for mode in modes {
-                    let result = try await measure(
-                        mode: mode, renderer: renderer, artwork: artwork, frameCount: frameCount,
-                        ring: ring, outputDirectory: outputDirectory)
-                    report(result, mode: mode, run: repeatIndex)
-                    try csv.append(row(for: result, mode: mode, run: repeatIndex))
+                    // Drawing alone doesn't involve writers.
+                    for writerCount in mode == .draw ? [1] : writers {
+                        let result = try await measure(
+                            mode: mode, writerCount: writerCount, renderer: renderer,
+                            artwork: artwork, frameCount: frameCount, ring: ring,
+                            outputDirectory: outputDirectory)
+                        report(result, mode: mode, run: repeatIndex)
+                        try csv.append(row(for: result, mode: mode, run: repeatIndex))
+                    }
                 }
             }
             print("  results appended to \(csv.url.path(percentEncoded: false))")
@@ -156,39 +166,59 @@ extension DriveBuilder {
             var watchedCPU: Duration
             var bytes: Int64?
             var thermalState: ProcessInfo.ThermalState
+            var writers: Int
         }
 
         private func measure(
-            mode: Mode, renderer: TelemetryVideoRenderer,
+            mode: Mode, writerCount: Int, renderer: TelemetryVideoRenderer,
             artwork: TelemetryVideoRenderer.Artwork, frameCount: Int, ring: [CGImage],
             outputDirectory: URL
         ) async throws -> Result {
-            let url = outputDirectory.appending(path: "benchmark-\(mode.rawValue).mov")
+            // One movie, or one per chunk with --writers.
+            let urls =
+                writerCount == 1
+                ? [outputDirectory.appending(path: "benchmark-\(mode.rawValue).mov")]
+                : (0..<writerCount).map {
+                    outputDirectory.appending(path: "benchmark-\(mode.rawValue).\($0).mov")
+                }
             var writer = AlphaMovieWriter(
-                url: url, width: renderer.width, height: renderer.height,
+                url: urls[0], width: renderer.width, height: renderer.height,
                 framesPerSecond: ProgressMapZoomedRenderer.framesPerSecond)
             writer.concurrency = drawConcurrency
             writer.statsWindowSize = window
+            var chunked = ChunkedAlphaMovieWriter(
+                urls: urls, width: renderer.width, height: renderer.height,
+                framesPerSecond: ProgressMapZoomedRenderer.framesPerSecond)
+            chunked.concurrency = drawConcurrency
+            chunked.statsWindowSize = window
+
+            // Encode mode's frames cost only a blit, from the ring.
+            let bounds = CGRect(x: 0, y: 0, width: renderer.width, height: renderer.height)
+            let drawFrame: (Int, CGContext) -> Void =
+                mode == .encode
+                ? { index, context in
+                    context.setBlendMode(.copy)
+                    context.draw(ring[index % ring.count], in: bounds)
+                }
+                : { index, context in
+                    renderer.draw(frameIndex: index, into: context, artwork: artwork)
+                }
 
             let thermalState = ProcessInfo.processInfo.thermalState
             let cpuBefore = CPUTime.ofThisProcess()
             let watchedBefore = CPUTime.ofProcesses(named: watchProcess)
 
             let stats: AlphaMovieWriterStats
+            var chunkStats: [AlphaMovieWriterStats] = []
             switch mode {
             case .draw:
-                stats = try writer.drawOnly(frameCount: frameCount) { index, context in
-                    renderer.draw(frameIndex: index, into: context, artwork: artwork)
-                }
-            case .encode:
-                let bounds = CGRect(x: 0, y: 0, width: renderer.width, height: renderer.height)
-                stats = try await writer.write(frameCount: frameCount) { index, context in
-                    context.setBlendMode(.copy)
-                    context.draw(ring[index % ring.count], in: bounds)
-                }
-            case .full:
-                stats = try await writer.write(frameCount: frameCount) { index, context in
-                    renderer.draw(frameIndex: index, into: context, artwork: artwork)
+                stats = try writer.drawOnly(frameCount: frameCount, drawFrame: drawFrame)
+            case .encode, .full:
+                if writerCount == 1 {
+                    stats = try await writer.write(frameCount: frameCount, drawFrame: drawFrame)
+                } else {
+                    (stats, chunkStats) = try await chunked.write(
+                        frameCount: frameCount, drawFrame: drawFrame)
                 }
             }
 
@@ -199,14 +229,26 @@ extension DriveBuilder {
 
             var bytes: Int64?
             if mode != .draw {
-                let size = try FileManager.default.attributesOfItem(
-                    atPath: url.path(percentEncoded: false))[.size] as? NSNumber
-                bytes = size?.int64Value
-                if !keep { try FileManager.default.removeItem(at: url) }
+                var total: Int64 = 0
+                for url in urls {
+                    let size = try FileManager.default.attributesOfItem(
+                        atPath: url.path(percentEncoded: false))[.size] as? NSNumber
+                    total += size?.int64Value ?? 0
+                    if !keep { try FileManager.default.removeItem(at: url) }
+                }
+                bytes = total
+            }
+            for (index, chunk) in chunkStats.enumerated() {
+                print(
+                    String(
+                        format: "    chunk %d: %d frames in %.1fs = %.0f fps; encoder wait %.1fs, "
+                            + "draw wait %.1fs",
+                        index, chunk.frames, chunk.wall.seconds, chunk.framesPerSecond,
+                        chunk.encoderWait.seconds, chunk.drawWait.seconds))
             }
             return Result(
                 stats: stats, processCPU: processCPU, watchedCPU: watchedCPU, bytes: bytes,
-                thermalState: thermalState)
+                thermalState: thermalState, writers: writerCount)
         }
 
         // MARK: - Reporting
@@ -215,9 +257,9 @@ extension DriveBuilder {
             let stats = result.stats
             let wall = stats.wall.seconds
             var line = String(
-                format: "  %@ #%d: %d frames in %.1fs = %.0f fps; waits: encoder %.1fs, draw %.1fs; "
+                format: "  %@ x%d #%d: %d frames in %.1fs = %.0f fps; waits: encoder %.1fs, draw %.1fs; "
                     + "append %.1fs, finish %.1fs; drawing %.1f cores; process %.1f cores, %@ %.1f cores",
-                mode.rawValue, run, stats.frames, wall, stats.framesPerSecond,
+                mode.rawValue, result.writers, run, stats.frames, wall, stats.framesPerSecond,
                 stats.encoderWait.seconds, stats.drawWait.seconds, stats.appendTime.seconds,
                 stats.finishTime.seconds, stats.drawTime.seconds / wall,
                 result.processCPU.seconds / wall, watchProcess, result.watchedCPU.seconds / wall)
@@ -249,6 +291,7 @@ extension DriveBuilder {
                 String(run),
                 String(start),
                 String(stats.frames),
+                String(result.writers),
                 String(drawConcurrency),
                 number(wall),
                 number(stats.framesPerSecond, 1),
@@ -285,7 +328,7 @@ private struct CSVLog {
     let url: URL
 
     static let header = [
-        "date", "journey", "label", "mode", "run", "start", "frames", "draw_concurrency", "wall_s",
+        "date", "journey", "label", "mode", "run", "start", "frames", "writers", "draw_concurrency", "wall_s",
         "fps", "encoder_wait_s", "draw_wait_s", "append_s", "draw_cpu_s", "finish_s",
         "process_cores", "watched_cores", "mb_per_frame", "window_fps_min", "window_fps_max",
         "window_fps_last", "thermal", "output",
