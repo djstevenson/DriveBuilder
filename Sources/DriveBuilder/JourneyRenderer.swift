@@ -445,23 +445,8 @@ package struct JourneyRenderer: Sendable {
     @concurrent
     package func renderDials(progress: RenderProgressHandler? = nil) async throws -> URL {
         progress?(.preparing)
-        let records = try records()
         let outputDirectory = try makeOutputDirectory()
-        var tileRenderer = MaprenderTileRenderer(directory: URL(filePath: mapDirectory))
-        tileRenderer.scaleFactor =
-            Double(Self.defaultMapPixelSize) / ProgressMapRenderer.designPixelSize
-
-        // dials.mov runs on the drive's clock: it starts where the drive
-        // starts and cuts straight from each segment to the next, so the
-        // final composition lays it under the footage as is. Elapsed time
-        // and distance count from its start.
-        let drive = try driveFrames(from: records)
-        let renderer = TelemetryVideoRenderer(
-            records: drive,
-            syncedRecords: drive,
-            dialPixelSize: Self.defaultDialPixelSize,
-            mapPixelSize: Self.defaultMapPixelSize,
-            tileRenderer: tileRenderer)
+        let renderer = try dialsRenderer()
         let url = outputDirectory.appending(path: "dials.mov")
         let limit =
             dialsSecondsLimit.map {
@@ -470,6 +455,25 @@ package struct JourneyRenderer: Sendable {
         return try await write(url, preview: limit != nil) {
             try await renderer.writeMovie(to: url, frameLimit: limit, progress: progress)
         }
+    }
+
+    /// The renderer behind dials.mov, also used by the dials benchmark.
+    func dialsRenderer() throws -> TelemetryVideoRenderer {
+        var tileRenderer = MaprenderTileRenderer(directory: URL(filePath: mapDirectory))
+        tileRenderer.scaleFactor =
+            Double(Self.defaultMapPixelSize) / ProgressMapRenderer.designPixelSize
+
+        // dials.mov runs on the drive's clock: it starts where the drive
+        // starts and cuts straight from each segment to the next, so the
+        // final composition lays it under the footage as is. Elapsed time
+        // and distance count from its start.
+        let drive = try driveFrames(from: try records())
+        return TelemetryVideoRenderer(
+            records: drive,
+            syncedRecords: drive,
+            dialPixelSize: Self.defaultDialPixelSize,
+            mapPixelSize: Self.defaultMapPixelSize,
+            tileRenderer: tileRenderer)
     }
 
     /// The route overview map: `output/route_map.mov`. The labels popping

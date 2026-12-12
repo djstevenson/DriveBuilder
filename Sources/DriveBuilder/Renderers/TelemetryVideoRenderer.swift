@@ -279,7 +279,7 @@ struct TelemetryVideoRenderer {
         writer.concurrency = concurrency
 
         let started = ContinuousClock.now
-        try await writer.write(
+        let stats = try await writer.write(
             frameCount: frames.count,
             progress: { done in
                 progress?(.fraction(Double(done) / Double(max(frames.count, 1))))
@@ -298,5 +298,19 @@ struct TelemetryVideoRenderer {
                 Double(frames.count) / Double(ProgressMapZoomedRenderer.framesPerSecond),
                 width, height, seconds, seconds * 1000 / Double(max(frames.count, 1)),
                 url.path(percentEncoded: false)))
+        // Which side limited the render: see `AlphaMovieWriterStats`.
+        print(
+            String(
+                format: "  waits: encoder %.1fs, drawing %.1fs; drawing used %.1f cores; "
+                    + "finish %.1fs",
+                stats.encoderWait.seconds, stats.drawWait.seconds,
+                stats.drawTime.seconds / max(seconds, .leastNonzeroMagnitude),
+                stats.finishTime.seconds))
+        if stats.windowSeconds.count >= 3 {
+            let rates = stats.windowSeconds.map {
+                String(format: "%.0f", Double(stats.windowSize) / $0)
+            }
+            print("  fps per \(stats.windowSize) frames: \(rates.joined(separator: " "))")
+        }
     }
 }
